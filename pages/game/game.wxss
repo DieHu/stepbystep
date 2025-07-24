@@ -20,6 +20,8 @@
   box-shadow: 0 0 10rpx #ccc;
   margin: 20rpx 0;
   display: block;
+  position: relative;
+  z-index: 10;
 }
 .actions {
   display: flex;
@@ -64,24 +66,24 @@
 }
 .victory-bar {
   position: absolute;
-  top: 260rpx;
+  top: 200rpx;
   left: 50%;
   transform: translateX(-50%);
   width: 80vw;
   background: rgba(255,255,255,0.98);
   border-radius: 48rpx;
   box-shadow: 0 12rpx 40rpx #bcae8e99;
-  padding: 48rpx 0 36rpx 0;
+  padding: 36rpx 0 28rpx 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   z-index: 20;
 }
 .victory-text {
-  font-size: 44rpx;
+  font-size: 36rpx;
   color: #d32f2f;
   font-weight: bold;
-  margin-bottom: 32rpx;
+  margin-bottom: 24rpx;
   letter-spacing: 4rpx;
   text-align: center;
   width: 100%;

@@ -1,6 +1,9 @@
 {
   "pages": [
-    "pages/index/index"
+    "pages/index/index",
+    "pages/game/game",
+    "pages/rule/rule",
+    "pages/result/result"
   ],
   "window": {
     "navigationBarTextStyle": "black",

@@ -1,0 +1,7 @@
+<view class="result-container">
+  <text class="result-title">{{winner === 1 ? '⚫ 黑方胜！' : '⚪ 白方胜！'}}</text>
+  <view class="result-actions">
+    <button class="btn" bindtap="restart">再来一局</button>
+    <button class="btn" bindtap="backHome">返回首页</button>
+  </view>
+</view> 

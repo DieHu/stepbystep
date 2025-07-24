@@ -5,7 +5,9 @@ Page({
     gameOver: false,
     level: 1,
     gameStarted: false,
-    boardSize: 0 // 新增，记录canvas实际像素宽高
+    boardSize: 0, // 新增，记录canvas实际像素宽高
+    aiLastMove: null, // 新增，记录AI最后一次落子
+    winner: null // 新增，记录胜利者
   },
   onReady() {
     this.getBoardSize();
@@ -27,7 +29,8 @@ Page({
       gameStarted: true,
       board: Array.from({length: 15}, () => Array(15).fill(0)),
       currentPlayer: 1,
-      gameOver: false
+      gameOver: false,
+      winner: null
     }, () => { this.drawBoard(); });
   },
   drawBoard() {
@@ -55,9 +58,15 @@ Page({
           ctx.arc(grid/2 + j*grid, grid/2 + i*grid, grid*0.4, 0, 2*Math.PI);
           ctx.setFillStyle(this.data.board[i][j]===1?'#000':'#FAFAFA');
           ctx.fill();
-          if(this.data.board[i][j]===1){
+          // AI落子高亮
+          if(this.data.aiLastMove && this.data.aiLastMove[0]===i && this.data.aiLastMove[1]===j){
+            ctx.setStrokeStyle('#ff2d2d');
+            ctx.setLineWidth(3);
+            ctx.stroke();
+            ctx.setLineWidth(1);
+          } else if(this.data.board[i][j]===1){
             ctx.setShadow(2,2,6,'#333');
-          }else{
+          } else {
             ctx.setStrokeStyle('#ccc');
             ctx.stroke();
           }
@@ -81,9 +90,8 @@ Page({
     const board = this.data.board.map(row=>row.slice());
     board[i][j]=1;
     if(this.checkWin(i,j,1,board)){
-      this.setData({board, currentPlayer:2, gameOver:true},()=>{
+      this.setData({board, currentPlayer:2, gameOver:true, winner: 1},()=>{
         this.drawBoard();
-        wx.navigateTo({url:`/pages/result/result?winner=1`});
       });
       return;
     }
@@ -94,28 +102,70 @@ Page({
       }, 400);
     });
   },
+  onBoardTap(e) {
+    // 兼容真机bindtap事件
+    if (!e || !e.detail) return;
+    this.onBoardTouch({touches: [{x: e.detail.x, y: e.detail.y}]});
+  },
   aiMove() {
     if(this.data.gameOver) return;
-    const {board} = this.data;
+    const {board, level} = this.data;
     let move;
-    // 1. AI直接成五
-    move = this.findNInRowMove(board, 2, 4);
-    if(move) return this.placeAIMove(move, board);
-    // 2. 阻止玩家成五
-    move = this.findNInRowMove(board, 1, 4);
-    if(move) return this.placeAIMove(move, board);
-    // 3. AI成活四
-    move = this.findOpenFourMove(board, 2);
-    if(move) return this.placeAIMove(move, board);
-    // 4. 阻止玩家活四
-    move = this.findOpenFourMove(board, 1);
-    if(move) return this.placeAIMove(move, board);
-    // 5. 集中靠近黑子
-    move = this.nearBlackMove(board);
-    if(move) return this.placeAIMove(move, board);
-    // 6. 其它
-    move = this.randomMove(board);
-    if(move) return this.placeAIMove(move, board);
+    if(level === 1) {
+      // 随机落子
+      move = this.randomMove(board);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+    } else if(level === 2) {
+      // 防守玩家五连，其余随机
+      move = this.findNInRowMove(board, 1, 4);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      move = this.randomMove(board);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+    } else if(level === 3) {
+      // 防守玩家四连、三连，其余随机
+      const fourMoves = this.allFourMoves(board, 1);
+      if(Array.isArray(fourMoves) && fourMoves.length > 0) {
+        move = fourMoves[Math.floor(Math.random()*fourMoves.length)];
+        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      }
+      const threeMoves = this.allThreeMoves(board, 1);
+      if(Array.isArray(threeMoves) && threeMoves.length > 0) {
+        move = threeMoves[Math.floor(Math.random()*threeMoves.length)];
+        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      }
+      move = this.randomMove(board);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+    } else if(level === 4) {
+      // 防守玩家四连、三连，AI有五连则进攻，其余评分法
+      move = this.findNInRowMove(board, 2, 4);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      const fourMoves = this.allFourMoves(board, 1);
+      if(Array.isArray(fourMoves) && fourMoves.length > 0) {
+        move = fourMoves[Math.floor(Math.random()*fourMoves.length)];
+        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      }
+      const threeMoves = this.allThreeMoves(board, 1);
+      if(Array.isArray(threeMoves) && threeMoves.length > 0) {
+        move = threeMoves[Math.floor(Math.random()*threeMoves.length)];
+        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      }
+      move = this.findBestMoveByScore(board);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+    } else {
+      // 第五关最强智能评分法
+      // 1. 必胜点（AI五连）
+      move = this.findNInRowMove(board, 2, 4);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      // 2. 必防点（玩家五连）
+      move = this.findNInRowMove(board, 1, 4);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      // 3. 综合攻防评分法
+      move = this.findBestMoveByScoreSmart(board);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      // 4. 其它
+      move = this.randomMove(board);
+      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+    }
   },
   // AI落子并判胜
   placeAIMove(move, board) {
@@ -124,12 +174,10 @@ Page({
     if(this.data.gameOver) return;
     const newBoard = board.map(row=>row.slice());
     newBoard[i][j]=2;
-    this.setData({board: newBoard, currentPlayer: 1, gameOver: false}, ()=>{
+    this.setData({board: newBoard, currentPlayer: 1, gameOver: false, aiLastMove: [i, j]}, ()=>{
       this.drawBoard();
       if(this.checkWin(i,j,2,newBoard)){
-        this.setData({gameOver:true},()=>{
-          wx.navigateTo({url:`/pages/result/result?winner=2`});
-        });
+        this.setData({gameOver:true, winner: 2});
         return;
       }
     });
@@ -228,6 +276,78 @@ Page({
       }
     }
     return null;
+  },
+  // 阻止玩家双三禁手
+  blockDoubleThree(board, player) {
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        board[i][j]=player;
+        let threes = this.countOpenThree(i, j, player, board);
+        board[i][j]=0;
+        if(threes>=2) return [i,j];
+      }
+    }
+    return null;
+  },
+  // 阻止玩家冲四
+  blockDoubleFour(board, player) {
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        board[i][j]=player;
+        let fours = this.countOpenFour(i, j, player, board);
+        board[i][j]=0;
+        if(fours>=2) return [i,j];
+      }
+    }
+    return null;
+  },
+  // 阻止玩家形成活三
+  blockOpenThree(board, player) {
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        board[i][j]=player;
+        let threes = this.countOpenThree(i, j, player, board);
+        board[i][j]=0;
+        if(threes>=1) return [i,j];
+      }
+    }
+    return null;
+  },
+  // 统计该点形成的活三数
+  countOpenThree(i, j, player, board) {
+    let count = 0;
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(const [dx,dy] of dirs){
+      let line = [];
+      for(let d=-2;d<=2;d++){
+        const ni=i+dx*d, nj=j+dy*d;
+        if(ni>=0&&ni<15&&nj>=0&&nj<15) line.push(board[ni][nj]);
+        else line.push(null);
+      }
+      // 活三: 0 1 1 1 0
+      if(line[0]===0&&line[1]===player&&line[2]===player&&line[3]===player&&line[4]===0) count++;
+    }
+    return count;
+  },
+  // 统计该点形成的活四数
+  countOpenFour(i, j, player, board) {
+    let count = 0;
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(const [dx,dy] of dirs){
+      let line = [];
+      for(let d=-2;d<=2;d++){
+        const ni=i+dx*d, nj=j+dy*d;
+        if(ni>=0&&ni<15&&nj>=0&&nj<15) line.push(board[ni][nj]);
+        else line.push(null);
+      }
+      // 冲四: 1 1 1 1 0 或 0 1 1 1 1
+      if(line[0]===player&&line[1]===player&&line[2]===player&&line[3]===player&&line[4]===0) count++;
+      if(line[0]===0&&line[1]===player&&line[2]===player&&line[3]===player&&line[4]===player) count++;
+    }
+    return count;
   },
   // AI优先在黑子周围落子
   nearBlackMove(board) {
@@ -329,10 +449,221 @@ Page({
       board: Array.from({length: 15}, () => Array(15).fill(0)),
       currentPlayer: 1,
       gameOver: false,
-      gameStarted: false
+      gameStarted: false,
+      aiLastMove: null,
+      winner: null
     },()=>{this.getBoardSize();});
   },
   backHome(){
     wx.reLaunch({url:'/pages/index/index'});
+  },
+  // 找到所有玩家形成活三的点（支持所有方向）
+  allOpenThreeMoves(board, player) {
+    let moves = [];
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        for(const [dx,dy] of dirs){
+          let line = [];
+          for(let d=-2;d<=2;d++){
+            const ni=i+dx*d, nj=j+dy*d;
+            if(ni>=0&&ni<15&&nj>=0&&nj<15) line.push(board[ni][nj]);
+            else line.push(null);
+          }
+          // 活三: 0 1 1 1 0
+          if(line[0]===0&&line[1]===player&&line[2]===player&&line[3]===player&&line[4]===0){
+            moves.push([i,j]);
+            break;
+          }
+        }
+      }
+    }
+    return moves;
+  },
+  // 找到所有玩家形成三连的点
+  allThreeMoves(board, player) {
+    let moves = [];
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        for(const [dx,dy] of dirs){
+          let cnt = 1;
+          for(let d=1;d<3;d++){
+            const ni=i+dx*d, nj=j+dy*d;
+            if(ni<0||ni>=15||nj<0||nj>=15||board[ni][nj]!==player) break;
+            cnt++;
+          }
+          for(let d=1;d<3;d++){
+            const ni=i-dx*d, nj=j-dy*d;
+            if(ni<0||ni>=15||nj<0||nj>=15||board[ni][nj]!==player) break;
+            cnt++;
+          }
+          if(cnt>=3){ moves.push([i,j]); break; }
+        }
+      }
+    }
+    return moves;
+  },
+  // 找到所有无防守三连（两端都未被堵住的三连，包括活三和跳三）
+  allUnblockedThreeMoves(board, player) {
+    let moves = [];
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        for(const [dx,dy] of dirs){
+          // 活三: 0 1 1 1 0
+          let line = [];
+          for(let d=-2;d<=2;d++){
+            const ni=i+dx*d, nj=j+dy*d;
+            if(ni>=0&&ni<15&&nj>=0&&nj<15) line.push(board[ni][nj]);
+            else line.push(null);
+          }
+          if(line[0]===0&&line[1]===player&&line[2]===player&&line[3]===player&&line[4]===0){
+            moves.push([i,j]);
+            break;
+          }
+          // 跳三: 0 1 1 0 1 0
+          let line2 = [];
+          for(let d=-3;d<=2;d++){
+            const ni=i+dx*d, nj=j+dy*d;
+            if(ni>=0&&ni<15&&nj>=0&&nj<15) line2.push(board[ni][nj]);
+            else line2.push(null);
+          }
+          if(line2[0]===0&&line2[1]===player&&line2[2]===player&&line2[3]===0&&line2[4]===player&&line2[5]===0){
+            moves.push([i,j]);
+            break;
+          }
+        }
+      }
+    }
+    return moves;
+  },
+  // 找到所有玩家形成四连的点
+  allFourMoves(board, player) {
+    let moves = [];
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        for(const [dx,dy] of dirs){
+          let cnt = 1;
+          // 正向
+          for(let d=1;d<4;d++){
+            const ni=i+dx*d, nj=j+dy*d;
+            if(ni<0||ni>=15||nj<0||nj>=15) break;
+            if(board[ni][nj]===player) cnt++;
+            else break;
+          }
+          // 反向
+          for(let d=1;d<4;d++){
+            const ni=i-dx*d, nj=j-dy*d;
+            if(ni<0||ni>=15||nj<0||nj>=15) break;
+            if(board[ni][nj]===player) cnt++;
+            else break;
+          }
+          if(cnt>=4){ moves.push([i,j]); break; }
+        }
+      }
+    }
+    return moves;
+  },
+  // 启发式评分法，综合进攻和防守
+  findBestMoveByScore(board) {
+    let maxScore = -Infinity, bestMoves = [];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        // AI进攻分
+        board[i][j]=2;
+        let aiScore = this.evaluatePoint(i,j,2,board);
+        board[i][j]=0;
+        // 玩家进攻分（AI防守分）
+        board[i][j]=1;
+        let playerScore = this.evaluatePoint(i,j,1,board);
+        board[i][j]=0;
+        let score = aiScore*1.1 + playerScore; // AI进攻略高于防守
+        if(score > maxScore) {
+          maxScore = score;
+          bestMoves = [[i,j]];
+        } else if(score === maxScore) {
+          bestMoves.push([i,j]);
+        }
+      }
+    }
+    if(bestMoves.length>0) return bestMoves[Math.floor(Math.random()*bestMoves.length)];
+    return null;
+  },
+  // 智能评分法，动态调整攻防权重
+  findBestMoveByScoreSmart(board) {
+    let maxScore = -Infinity, bestMoves = [];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        // AI进攻分
+        board[i][j]=2;
+        let aiScore = this.evaluatePoint(i,j,2,board);
+        board[i][j]=0;
+        // 玩家进攻分（AI防守分）
+        board[i][j]=1;
+        let playerScore = this.evaluatePoint(i,j,1,board);
+        board[i][j]=0;
+        // 动态权重：如果AI有活四则进攻权重高，否则防守权重高
+        let score;
+        if(aiScore>=10000) score = aiScore*1.5 + playerScore;
+        else if(playerScore>=10000) score = aiScore + playerScore*1.5;
+        else score = aiScore*1.1 + playerScore*1.1;
+        if(score > maxScore) {
+          maxScore = score;
+          bestMoves = [[i,j]];
+        } else if(score === maxScore) {
+          bestMoves.push([i,j]);
+        }
+      }
+    }
+    if(bestMoves.length>0) return bestMoves[Math.floor(Math.random()*bestMoves.length)];
+    return null;
+  },
+  // 单点评分
+  evaluatePoint(i, j, player, board) {
+    let score = 0;
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(const [dx,dy] of dirs){
+      let line = [];
+      for(let d=-4;d<=4;d++){
+        const ni=i+dx*d, nj=j+dy*d;
+        if(ni>=0&&ni<15&&nj>=0&&nj<15) line.push(board[ni][nj]);
+        else line.push(null);
+      }
+      // 五连
+      for(let k=0;k<=4;k++){
+        if(line[k]===player&&line[k+1]===player&&line[k+2]===player&&line[k+3]===player&&line[k+4]===player) score+=100000;
+      }
+      // 活四
+      for(let k=0;k<=3;k++){
+        if(line[k]===0&&line[k+1]===player&&line[k+2]===player&&line[k+3]===player&&line[k+4]===player&&line[k+5]===0) score+=10000;
+      }
+      // 冲四
+      for(let k=0;k<=4;k++){
+        if((line[k]===player&&line[k+1]===player&&line[k+2]===player&&line[k+3]===player&&line[k+4]===0)||
+           (line[k]===0&&line[k+1]===player&&line[k+2]===player&&line[k+3]===player&&line[k+4]===player)) score+=5000;
+      }
+      // 活三
+      for(let k=0;k<=4;k++){
+        if(line[k]===0&&line[k+1]===player&&line[k+2]===player&&line[k+3]===player&&line[k+4]===0) score+=1000;
+      }
+      // 跳三
+      for(let k=0;k<=3;k++){
+        if((line[k]===player&&line[k+1]===player&&line[k+2]===0&&line[k+3]===player&&line[k+4]===0)||
+           (line[k]===0&&line[k+1]===player&&line[k+2]===0&&line[k+3]===player&&line[k+4]===player)) score+=500;
+      }
+      // 活二
+      for(let k=0;k<=5;k++){
+        if(line[k]===0&&line[k+1]===player&&line[k+2]===player&&line[k+3]===0) score+=100;
+      }
+    }
+    return score;
   }
 }); 

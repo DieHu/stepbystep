@@ -4,9 +4,9 @@
     <text class="level">关卡：{{level}}</text>
   </view>
   <canvas canvas-id="board" class="board-canvas" style="width: 90vw; height: 90vw; max-width: 700rpx; max-height: 700rpx; position: relative; left: -1rpx; top: 227rpx" bindtouchstart="onBoardTouch" bindtap="onBoardTap"></canvas>
-  <view class="actions" wx:if="{{!gameOver}}">
-    <button class="btn" bindtap="restart" style="position: relative; left: 0rpx; top: 208rpx">重新开始</button>
-    <button class="btn" bindtap="backHome" style="position: relative; left: 0rpx; top: 208rpx">返回首页</button>
+  <view class="actions" wx:if="{{!gameOver}}" style="position: relative; left: 0rpx; top: 214rpx">
+    <button class="btn" bindtap="undo" wx:if="{{undoCount > 0}}" style="position: relative; left: 0rpx; top: 0rpx">悔棋（剩余{{undoCount}}次）</button>
+    <button class="btn" bindtap="backHome" style="position: relative; left: 0rpx; top: 0rpx">返回首页</button>
   </view>
   <view wx:if="{{gameOver}}" class="victory-bar">
     <text class="victory-text">{{winner === 1 ? '⚫ 黑方胜利！' : winner === 2 ? '⚪ 白方胜利！' : ''}}</text>

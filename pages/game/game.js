@@ -7,7 +7,9 @@ Page({
     gameStarted: false,
     boardSize: 0, // 新增，记录canvas实际像素宽高
     aiLastMove: null, // 新增，记录AI最后一次落子
-    winner: null // 新增，记录胜利者
+    winner: null, // 新增，记录胜利者
+    undoCount: 3, // 新增，悔棋次数
+    history: [] // 新增，历史记录
   },
   onReady() {
     this.getBoardSize();
@@ -88,14 +90,17 @@ Page({
     if(this.data.board[i][j]!==0) return;
     if(this.data.gameOver) return; // 再次判断
     const board = this.data.board.map(row=>row.slice());
+    // 记录历史
+    const history = this.data.history.slice();
+    history.push({board: this.data.board.map(row=>row.slice()), currentPlayer: this.data.currentPlayer, aiLastMove: this.data.aiLastMove});
     board[i][j]=1;
     if(this.checkWin(i,j,1,board)){
-      this.setData({board, currentPlayer:2, gameOver:true, winner: 1},()=>{
+      this.setData({board, currentPlayer:2, gameOver:true, winner: 1, history},()=>{
         this.drawBoard();
       });
       return;
     }
-    this.setData({board, currentPlayer:2, gameOver: false},()=>{
+    this.setData({board, currentPlayer:2, gameOver: false, history},()=>{
       this.drawBoard();
       setTimeout(()=>{
         if(!this.data.gameOver) this.aiMove();
@@ -173,8 +178,11 @@ Page({
     const [i, j] = move;
     if(this.data.gameOver) return;
     const newBoard = board.map(row=>row.slice());
+    // 记录历史
+    const history = this.data.history.slice();
+    history.push({board: this.data.board.map(row=>row.slice()), currentPlayer: this.data.currentPlayer, aiLastMove: this.data.aiLastMove});
     newBoard[i][j]=2;
-    this.setData({board: newBoard, currentPlayer: 1, gameOver: false, aiLastMove: [i, j]}, ()=>{
+    this.setData({board: newBoard, currentPlayer: 1, gameOver: false, aiLastMove: [i, j], history}, ()=>{
       this.drawBoard();
       if(this.checkWin(i,j,2,newBoard)){
         this.setData({gameOver:true, winner: 2});
@@ -444,6 +452,24 @@ Page({
     }
     return false;
   },
+  undo() {
+    if(this.data.undoCount <= 0 || this.data.history.length < 2) return;
+    // 撤销玩家和AI各一步
+    const history = this.data.history.slice();
+    const last = history.pop(); // AI
+    const prev = history.pop(); // 玩家
+    if(prev) {
+      this.setData({
+        board: prev.board.map(row=>row.slice()),
+        currentPlayer: 1,
+        aiLastMove: prev.aiLastMove,
+        gameOver: false,
+        winner: null,
+        undoCount: this.data.undoCount - 1,
+        history
+      }, ()=>{this.drawBoard();});
+    }
+  },
   restart(){
     this.setData({
       board: Array.from({length: 15}, () => Array(15).fill(0)),
@@ -451,7 +477,9 @@ Page({
       gameOver: false,
       gameStarted: false,
       aiLastMove: null,
-      winner: null
+      winner: null,
+      undoCount: 3,
+      history: []
     },()=>{this.getBoardSize();});
   },
   backHome(){

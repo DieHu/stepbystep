@@ -1,6 +1,17 @@
 <!--index.wxml-->
 <navigation-bar title="Weixin" back="{{false}}" color="black" background="#FFF"></navigation-bar>
 <scroll-view class="scrollarea" scroll-y type="list">
+  <view class="index-bg">
+    <view class="chessboard-bg">
+      <block wx:for="{{15}}" wx:key="row">
+        <view class="chessboard-row">
+          <block wx:for="{{15}}" wx:key="col">
+            <view class="chessboard-cell"></view>
+          </block>
+        </view>
+      </block>
+    </view>
+  </view>
   <view class="container">
     <text class="title">连珠弈战</text>
     <button class="btn" bindtap="startGame">开始对弈</button>

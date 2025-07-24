@@ -3,12 +3,12 @@
     <text class="player">{{currentPlayer === 1 ? '⚫ 你执黑棋' : '⚪ 你执白棋'}}</text>
     <text class="level">关卡：{{level}}</text>
   </view>
-  <canvas canvas-id="board" class="board-canvas" style="width:90vw;height:90vw;max-width:700rpx;max-height:700rpx;" bindtouchstart="onBoardTouch"></canvas>
+  <canvas canvas-id="board" class="board-canvas" style="width: 90vw; height: 90vw; max-width: 700rpx; max-height: 700rpx; position: relative; left: 0rpx; top: 295rpx" bindtouchstart="onBoardTouch"></canvas>
   <view class="actions">
-    <button class="btn" bindtap="restart">重新开始</button>
-    <button class="btn" bindtap="backHome">返回首页</button>
+    <button class="btn" bindtap="restart" style="position: relative; left: 20rpx; top: 320rpx">重新开始</button>
+    <button class="btn" bindtap="backHome" style="position: relative; left: 0rpx; top: 320rpx">返回首页</button>
   </view>
-  <view class="level-select" wx:if="{{!gameStarted}}">
+  <view class="level-select" wx:if="{{!gameStarted}}" style="position: absolute; left: 375rpx; top: 737rpx">
     <text>请选择关卡：</text>
     <button class="btn" wx:for="{{[1,2,3,4,5]}}" wx:key="*this" bindtap="chooseLevel" data-level="{{item}}">第{{item}}关</button>
   </view>

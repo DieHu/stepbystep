@@ -96,22 +96,32 @@ Page({
   },
   aiMove() {
     if(this.data.gameOver) return;
-    const {level, board} = this.data;
+    const {board} = this.data;
     let move;
-    if(level === 1) {
-      move = this.blockWinMove(board, 1, 4) || this.blockWinMove(board, 1, 3) || this.randomMove(board);
-    } else if(level === 2) {
-      move = this.blockWinMove(board, 1) || this.randomMove(board);
-    } else if(level === 3) {
-      move = this.blockWinMove(board, 1) || this.blockWinMove(board, 2) || this.randomMove(board);
-    } else if(level === 4) {
-      move = this.bestMove(board, 2) || this.blockWinMove(board, 1) || this.randomMove(board);
-    } else {
-      move = this.bestMove(board, 2) || this.blockWinMove(board, 1) || this.blockWinMove(board, 2) || this.randomMove(board);
-    }
-    if(!move) return; // 没有可落子点
+    // 1. AI直接成五
+    move = this.findNInRowMove(board, 2, 4);
+    if(move) return this.placeAIMove(move, board);
+    // 2. 阻止玩家成五
+    move = this.findNInRowMove(board, 1, 4);
+    if(move) return this.placeAIMove(move, board);
+    // 3. AI成活四
+    move = this.findOpenFourMove(board, 2);
+    if(move) return this.placeAIMove(move, board);
+    // 4. 阻止玩家活四
+    move = this.findOpenFourMove(board, 1);
+    if(move) return this.placeAIMove(move, board);
+    // 5. 集中靠近黑子
+    move = this.nearBlackMove(board);
+    if(move) return this.placeAIMove(move, board);
+    // 6. 其它
+    move = this.randomMove(board);
+    if(move) return this.placeAIMove(move, board);
+  },
+  // AI落子并判胜
+  placeAIMove(move, board) {
+    if(!move) return;
     const [i, j] = move;
-    if(this.data.gameOver) return; // 再次判断
+    if(this.data.gameOver) return;
     const newBoard = board.map(row=>row.slice());
     newBoard[i][j]=2;
     this.setData({board: newBoard, currentPlayer: 1, gameOver: false}, ()=>{
@@ -123,6 +133,73 @@ Page({
         return;
       }
     });
+  },
+  // 找到能让player连N+1的落子点
+  findNInRowMove(board, player, n) {
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        board[i][j]=player;
+        if(this.countMaxLine(i,j,player,board)>=n+1){
+          board[i][j]=0;
+          return [i,j];
+        }
+        board[i][j]=0;
+      }
+    }
+    return null;
+  },
+  // 找到活四（两端都为空的四连）
+  findOpenFourMove(board, player) {
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        for(const [dx,dy] of dirs){
+          let cnt=1, open1=false, open2=false;
+          // 正向
+          for(let d=1;d<4;d++){
+            const ni=i+dx*d, nj=j+dy*d;
+            if(ni<0||ni>=15||nj<0||nj>=15) break;
+            if(board[ni][nj]===player) cnt++;
+            else if(board[ni][nj]===0){ open1=true; break; }
+            else break;
+          }
+          // 反向
+          for(let d=1;d<4;d++){
+            const ni=i-dx*d, nj=j-dy*d;
+            if(ni<0||ni>=15||nj<0||nj>=15) break;
+            if(board[ni][nj]===player) cnt++;
+            else if(board[ni][nj]===0){ open2=true; break; }
+            else break;
+          }
+          if(cnt===4 && open1 && open2){
+            return [i,j];
+          }
+        }
+      }
+    }
+    return null;
+  },
+  // 统计该点最大连珠数
+  countMaxLine(i, j, player, board) {
+    let max = 1;
+    const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+    for(const [dx,dy] of dirs){
+      let cnt=1;
+      for(let d=1;d<5;d++){
+        const ni=i+dx*d, nj=j+dy*d;
+        if(ni<0||ni>=15||nj<0||nj>=15||board[ni][nj]!==player) break;
+        cnt++;
+      }
+      for(let d=1;d<5;d++){
+        const ni=i-dx*d, nj=j-dy*d;
+        if(ni<0||ni>=15||nj<0||nj>=15||board[ni][nj]!==player) break;
+        cnt++;
+      }
+      if(cnt>max) max=cnt;
+    }
+    return max;
   },
   randomMove(board) {
     const empty = [];
@@ -149,6 +226,27 @@ Page({
         }
         board[i][j]=0;
       }
+    }
+    return null;
+  },
+  // AI优先在黑子周围落子
+  nearBlackMove(board) {
+    const dirs = [[1,0],[0,1],[1,1],[1,-1],[-1,0],[0,-1],[-1,-1],[-1,1]];
+    let candidates = [];
+    for(let i=0;i<15;i++){
+      for(let j=0;j<15;j++){
+        if(board[i][j]!==0) continue;
+        for(const [dx,dy] of dirs){
+          const ni=i+dx, nj=j+dy;
+          if(ni>=0&&ni<15&&nj>=0&&nj<15&&board[ni][nj]===1){
+            candidates.push([i,j]);
+            break;
+          }
+        }
+      }
+    }
+    if(candidates.length>0){
+      return candidates[Math.floor(Math.random()*candidates.length)];
     }
     return null;
   },
@@ -209,29 +307,20 @@ Page({
     board = board || this.data.board;
     const dirs = [[1,0],[0,1],[1,1],[1,-1]];
     for (const [dx, dy] of dirs) {
-      let line = [];
-      // 收集该方向上连续6个点（当前位置为第2~5格）
-      for (let d = -1; d <= 5; d++) {
+      let cnt = 1;
+      // 正向
+      for (let d = 1; d < 5; d++) {
         const ni = i + dx * d, nj = j + dy * d;
-        if (ni >= 0 && ni < 15 && nj >= 0 && nj < 15) {
-          line.push(board[ni][nj]);
-        } else {
-          line.push(null); // 越界
-        }
+        if (ni < 0 || ni >= 15 || nj < 0 || nj >= 15 || board[ni][nj] !== player) break;
+        cnt++;
       }
-      // 滑动窗口检测恰好5连
-      for (let k = 0; k <= line.length - 5; k++) {
-        if (
-          line[k] !== player &&
-          line[k+1] === player &&
-          line[k+2] === player &&
-          line[k+3] === player &&
-          line[k+4] === player &&
-          line[k+5] !== player
-        ) {
-          return true;
-        }
+      // 反向
+      for (let d = 1; d < 5; d++) {
+        const ni = i - dx * d, nj = j - dy * d;
+        if (ni < 0 || ni >= 15 || nj < 0 || nj >= 15 || board[ni][nj] !== player) break;
+        cnt++;
       }
+      if (cnt >= 5) return true;
     }
     return false;
   },

@@ -117,31 +117,7 @@ Page({
     const {board, level} = this.data;
     let move;
     if(level === 1) {
-      // 随机落子
-      move = this.randomMove(board);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
-    } else if(level === 2) {
-      // 防守玩家五连，其余随机
-      move = this.findNInRowMove(board, 1, 4);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
-      move = this.randomMove(board);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
-    } else if(level === 3) {
-      // 防守玩家四连、三连，其余随机
-      const fourMoves = this.allFourMoves(board, 1);
-      if(Array.isArray(fourMoves) && fourMoves.length > 0) {
-        move = fourMoves[Math.floor(Math.random()*fourMoves.length)];
-        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
-      }
-      const threeMoves = this.allThreeMoves(board, 1);
-      if(Array.isArray(threeMoves) && threeMoves.length > 0) {
-        move = threeMoves[Math.floor(Math.random()*threeMoves.length)];
-        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
-      }
-      move = this.randomMove(board);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
-    } else if(level === 4) {
-      // 防守玩家四连、三连，AI有五连则进攻，其余评分法
+      // 第一关：防守玩家四连、三连，AI有五连则进攻，其余评分法
       move = this.findNInRowMove(board, 2, 4);
       if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
       const fourMoves = this.allFourMoves(board, 1);
@@ -157,7 +133,7 @@ Page({
       move = this.findBestMoveByScore(board);
       if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
     } else {
-      // 第五关最强智能评分法
+      // 第二关：最强智能评分法
       // 1. 必胜点（AI五连）
       move = this.findNInRowMove(board, 2, 4);
       if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);

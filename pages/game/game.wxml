@@ -17,6 +17,6 @@
   </view>
   <view class="level-select" wx:if="{{!gameStarted}}" style="position: absolute; left: 375rpx; top: 670rpx">
     <text>请选择关卡：</text>
-    <button class="btn" wx:for="{{[1,2,3,4,5]}}" wx:key="*this" bindtap="chooseLevel" data-level="{{item}}">第{{item}}关</button>
+    <button class="btn" wx:for="{{[1,2]}}" wx:key="*this" bindtap="chooseLevel" data-level="{{item}}">第{{item}}关</button>
   </view>
 </view> 

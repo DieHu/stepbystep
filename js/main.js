@@ -296,20 +296,23 @@ function drawHomeAtmosphere() {
 }
 
 function renderHome() {
-  const logoSize = Math.min(W * 0.56, H * 0.3);
-  const logoY = SAFE_TOP + rpx(24) + logoSize / 2;
+  const logoSize = Math.min(W * 0.52, H * 0.28);
+  const logoY = SAFE_TOP + rpx(20) + logoSize / 2;
   drawLogoMark(W / 2, logoY, logoSize);
 
-  const titleY = logoY + logoSize / 2 + rpx(42);
-  drawCoverText('步步为营', W / 2, titleY, rpx(78), COLORS.title, rpx(10), {
+  // 标题区拉开间距，避免文字挤在一起
+  const titleY = logoY + logoSize / 2 + rpx(56);
+  drawCoverText('妙子连珠', W / 2, titleY, rpx(76), COLORS.title, rpx(14), {
     color: 'rgba(62, 39, 35, 0.16)',
     offsetX: 0,
     offsetY: rpx(3),
     blur: rpx(4)
   });
-  drawCoverText('五子棋', W / 2, titleY + rpx(62), rpx(42), COLORS.subtitle, rpx(8));
 
-  const divY = titleY + rpx(104);
+  const subY = titleY + rpx(78);
+  drawCoverText('五子棋', W / 2, subY, rpx(40), COLORS.subtitle, rpx(12));
+
+  const divY = subY + rpx(52);
   ctx.strokeStyle = 'rgba(93, 64, 55, 0.35)';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -323,17 +326,18 @@ function renderHome() {
   drawStone(W * 0.46, divY, rpx(8), 1);
   drawStone(W * 0.54, divY, rpx(8), 2);
 
-  drawText('黑白对弈 · 连珠制胜', W / 2, divY + rpx(36), rpx(26), '#8D6E63', 'center', UI_FONT, '500');
+  const tagY = divY + rpx(48);
+  drawText('黑白对弈 · 连珠制胜', W / 2, tagY, rpx(26), '#8D6E63', 'center', UI_FONT, '500');
 
   const bw = rpx(320);
   const bh = rpx(84);
-  const btnTop = Math.min(H * 0.72, divY + rpx(90));
+  const btnTop = Math.min(H * 0.74, tagY + rpx(70));
   addButton('start', (W - bw) / 2, btnTop, bw, bh, '开始对弈');
-  addButton('rules', (W - bw) / 2, btnTop + bh + rpx(24), bw, bh, '规则说明', 'alt');
+  addButton('rules', (W - bw) / 2, btnTop + bh + rpx(28), bw, bh, '规则说明', 'alt');
 }
 
 function renderRules() {
-  drawCoverText('五子棋规则', W / 2, SAFE_TOP + rpx(70), rpx(52), COLORS.title, rpx(6));
+  drawCoverText('妙子连珠 · 规则', W / 2, SAFE_TOP + rpx(70), rpx(48), COLORS.title, rpx(6));
 
   const cardW = W * 0.82;
   const cardH = H * 0.38;

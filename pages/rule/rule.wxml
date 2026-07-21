@@ -1,9 +1,0 @@
-<view class="rule-container">
-  <text class="rule-title" style="position: relative; left: 0rpx; top: 308rpx">五子棋规则</text>
-  <view class="rule-content">
-    <text style="position: relative; left: 0rpx; top: 335rpx">1. 先手黑棋，后手白棋。</text>
-    <text style="position: relative; left: 0rpx; top: 356rpx">2. 轮流落子，五子连珠即胜。</text>
-    <text style="position: relative; left: 0rpx; top: 375rpx">3. 棋盘为15×15格。</text>
-  </view>
-  <button class="btn" bindtap="backHome" style="position: relative; left: -1rpx; top: 372rpx">返回首页</button>
-</view> 

@@ -12,14 +12,36 @@
       "outputPath": ""
     },
     "useCompilerPlugins": false,
-    "minifyWXML": true
+    "minifyWXML": true,
+    "compileWorklet": false,
+    "uploadWithSourceMap": true,
+    "packNpmManually": false,
+    "minifyWXSS": true,
+    "localPlugins": false,
+    "disableUseStrict": false,
+    "condition": false,
+    "swc": false,
+    "disableSWC": true
   },
-  "compileType": "miniprogram",
+  "compileType": "game",
   "simulatorPluginLibVersion": {},
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      { "type": "file", "value": "app.wxss" },
+      { "type": "file", "value": "app.json" },
+      { "type": "file", "value": "app.js" },
+      { "type": "file", "value": "sitemap.json" },
+      { "type": "folder", "value": "pages" },
+      { "type": "folder", "value": "components" },
+      { "type": "suffix", "value": ".wxss" },
+      { "type": "file", "value": "prj.md" },
+      { "type": "file", "value": ".eslintrc.js" },
+      { "type": "folder", "value": "fonts" },
+      { "type": "folder", "value": ".vscode" }
+    ],
     "include": []
   },
-  "appid": "wxec04a8d526932966",
-  "editorSetting": {}
+  "appid": "wx8a6ebb565e435290",
+  "editorSetting": {},
+  "libVersion": "3.8.12"
 }

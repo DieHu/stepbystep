@@ -1,12 +1,12 @@
 Page({
   data: {
     board: Array.from({length: 15}, () => Array(15).fill(0)),
-    currentPlayer: 1, // 1=玩家(黑), 2=AI(白)
+    currentPlayer: 1, // 1=玩家(黑), 2=程序方(白)
     gameOver: false,
     level: 1,
     gameStarted: false,
     boardSize: 0, // 新增，记录canvas实际像素宽高
-    aiLastMove: null, // 新增，记录AI最后一次落子
+    oppLastMove: null, // 新增，记录程序方最后一次落子
     winner: null, // 新增，记录胜利者
     undoCount: 3, // 新增，悔棋次数
     history: [] // 新增，历史记录
@@ -60,8 +60,8 @@ Page({
           ctx.arc(grid/2 + j*grid, grid/2 + i*grid, grid*0.4, 0, 2*Math.PI);
           ctx.setFillStyle(this.data.board[i][j]===1?'#000':'#FAFAFA');
           ctx.fill();
-          // AI落子高亮
-          if(this.data.aiLastMove && this.data.aiLastMove[0]===i && this.data.aiLastMove[1]===j){
+          // 程序方落子高亮
+          if(this.data.oppLastMove && this.data.oppLastMove[0]===i && this.data.oppLastMove[1]===j){
             ctx.setStrokeStyle('#ff2d2d');
             ctx.setLineWidth(3);
             ctx.stroke();
@@ -92,7 +92,7 @@ Page({
     const board = this.data.board.map(row=>row.slice());
     // 记录历史
     const history = this.data.history.slice();
-    history.push({board: this.data.board.map(row=>row.slice()), currentPlayer: this.data.currentPlayer, aiLastMove: this.data.aiLastMove});
+    history.push({board: this.data.board.map(row=>row.slice()), currentPlayer: this.data.currentPlayer, oppLastMove: this.data.oppLastMove});
     board[i][j]=1;
     if(this.checkWin(i,j,1,board)){
       this.setData({board, currentPlayer:2, gameOver:true, winner: 1, history},()=>{
@@ -103,7 +103,7 @@ Page({
     this.setData({board, currentPlayer:2, gameOver: false, history},()=>{
       this.drawBoard();
       setTimeout(()=>{
-        if(!this.data.gameOver) this.aiMove();
+        if(!this.data.gameOver) this.opponentMove();
       }, 400);
     });
   },
@@ -112,53 +112,53 @@ Page({
     if (!e || !e.detail) return;
     this.onBoardTouch({touches: [{x: e.detail.x, y: e.detail.y}]});
   },
-  aiMove() {
+  opponentMove() {
     if(this.data.gameOver) return;
     const {board, level} = this.data;
     let move;
     if(level === 1) {
-      // 第一关：防守玩家四连、三连，AI有五连则进攻，其余评分法
+      // 第一关：防守玩家四连、三连，程序方有成五点则进攻，其余评分法
       move = this.findNInRowMove(board, 2, 4);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
       const fourMoves = this.allFourMoves(board, 1);
       if(Array.isArray(fourMoves) && fourMoves.length > 0) {
         move = fourMoves[Math.floor(Math.random()*fourMoves.length)];
-        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+        if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
       }
       const threeMoves = this.allThreeMoves(board, 1);
       if(Array.isArray(threeMoves) && threeMoves.length > 0) {
         move = threeMoves[Math.floor(Math.random()*threeMoves.length)];
-        if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+        if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
       }
       move = this.findBestMoveByScore(board);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
     } else {
-      // 第二关：最强智能评分法
-      // 1. 必胜点（AI五连）
+      // 第二关：加强综合评分法
+      // 1. 必胜点（程序方成五）
       move = this.findNInRowMove(board, 2, 4);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
       // 2. 必防点（玩家五连）
       move = this.findNInRowMove(board, 1, 4);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
       // 3. 综合攻防评分法
       move = this.findBestMoveByScoreSmart(board);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
       // 4. 其它
       move = this.randomMove(board);
-      if(Array.isArray(move) && move.length === 2) return this.placeAIMove(move, board);
+      if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
     }
   },
-  // AI落子并判胜
-  placeAIMove(move, board) {
+  // 程序方落子并判胜
+  placeOppMove(move, board) {
     if(!move) return;
     const [i, j] = move;
     if(this.data.gameOver) return;
     const newBoard = board.map(row=>row.slice());
     // 记录历史
     const history = this.data.history.slice();
-    history.push({board: this.data.board.map(row=>row.slice()), currentPlayer: this.data.currentPlayer, aiLastMove: this.data.aiLastMove});
+    history.push({board: this.data.board.map(row=>row.slice()), currentPlayer: this.data.currentPlayer, oppLastMove: this.data.oppLastMove});
     newBoard[i][j]=2;
-    this.setData({board: newBoard, currentPlayer: 1, gameOver: false, aiLastMove: [i, j], history}, ()=>{
+    this.setData({board: newBoard, currentPlayer: 1, gameOver: false, oppLastMove: [i, j], history}, ()=>{
       this.drawBoard();
       if(this.checkWin(i,j,2,newBoard)){
         this.setData({gameOver:true, winner: 2});
@@ -333,7 +333,7 @@ Page({
     }
     return count;
   },
-  // AI优先在黑子周围落子
+  // 程序方优先在黑子周围落子
   nearBlackMove(board) {
     const dirs = [[1,0],[0,1],[1,1],[1,-1],[-1,0],[0,-1],[-1,-1],[-1,1]];
     let candidates = [];
@@ -430,15 +430,15 @@ Page({
   },
   undo() {
     if(this.data.undoCount <= 0 || this.data.history.length < 2) return;
-    // 撤销玩家和AI各一步
+    // 撤销玩家和程序方各一步
     const history = this.data.history.slice();
-    const last = history.pop(); // AI
+    const last = history.pop(); // 程序方
     const prev = history.pop(); // 玩家
     if(prev) {
       this.setData({
         board: prev.board.map(row=>row.slice()),
         currentPlayer: 1,
-        aiLastMove: prev.aiLastMove,
+        oppLastMove: prev.oppLastMove,
         gameOver: false,
         winner: null,
         undoCount: this.data.undoCount - 1,
@@ -452,7 +452,7 @@ Page({
       currentPlayer: 1,
       gameOver: false,
       gameStarted: false,
-      aiLastMove: null,
+      oppLastMove: null,
       winner: null,
       undoCount: 3,
       history: []
@@ -580,15 +580,15 @@ Page({
     for(let i=0;i<15;i++){
       for(let j=0;j<15;j++){
         if(board[i][j]!==0) continue;
-        // AI进攻分
+        // 程序方进攻分
         board[i][j]=2;
-        let aiScore = this.evaluatePoint(i,j,2,board);
+        let oppScore = this.evaluatePoint(i,j,2,board);
         board[i][j]=0;
-        // 玩家进攻分（AI防守分）
+        // 玩家进攻分（程序方防守分）
         board[i][j]=1;
         let playerScore = this.evaluatePoint(i,j,1,board);
         board[i][j]=0;
-        let score = aiScore*1.1 + playerScore; // AI进攻略高于防守
+        let score = oppScore*1.1 + playerScore; // 程序方进攻略高于防守
         if(score > maxScore) {
           maxScore = score;
           bestMoves = [[i,j]];
@@ -600,25 +600,25 @@ Page({
     if(bestMoves.length>0) return bestMoves[Math.floor(Math.random()*bestMoves.length)];
     return null;
   },
-  // 智能评分法，动态调整攻防权重
+  // 综合评分法，动态调整攻防权重
   findBestMoveByScoreSmart(board) {
     let maxScore = -Infinity, bestMoves = [];
     for(let i=0;i<15;i++){
       for(let j=0;j<15;j++){
         if(board[i][j]!==0) continue;
-        // AI进攻分
+        // 程序方进攻分
         board[i][j]=2;
-        let aiScore = this.evaluatePoint(i,j,2,board);
+        let oppScore = this.evaluatePoint(i,j,2,board);
         board[i][j]=0;
-        // 玩家进攻分（AI防守分）
+        // 玩家进攻分（程序方防守分）
         board[i][j]=1;
         let playerScore = this.evaluatePoint(i,j,1,board);
         board[i][j]=0;
-        // 动态权重：如果AI有活四则进攻权重高，否则防守权重高
+        // 动态权重：如果程序方有活四则进攻权重高，否则防守权重高
         let score;
-        if(aiScore>=10000) score = aiScore*1.5 + playerScore;
-        else if(playerScore>=10000) score = aiScore + playerScore*1.5;
-        else score = aiScore*1.1 + playerScore*1.1;
+        if(oppScore>=10000) score = oppScore*1.5 + playerScore;
+        else if(playerScore>=10000) score = oppScore + playerScore*1.5;
+        else score = oppScore*1.1 + playerScore*1.1;
         if(score > maxScore) {
           maxScore = score;
           bestMoves = [[i,j]];

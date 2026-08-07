@@ -137,7 +137,7 @@ Page({
       // 1. 必胜点（程序方成五）
       move = this.findNInRowMove(board, 2, 4);
       if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
-      // 2. 必防点（玩家五连）
+      // 2. 必防点（玩家成五）
       move = this.findNInRowMove(board, 1, 4);
       if(Array.isArray(move) && move.length === 2) return this.placeOppMove(move, board);
       // 3. 综合攻防评分法
@@ -574,7 +574,7 @@ Page({
     }
     return moves;
   },
-  // 启发式评分法，综合进攻和防守
+  // 综合评分法，兼顾进攻和防守
   findBestMoveByScore(board) {
     let maxScore = -Infinity, bestMoves = [];
     for(let i=0;i<15;i++){
@@ -641,7 +641,7 @@ Page({
         if(ni>=0&&ni<15&&nj>=0&&nj<15) line.push(board[ni][nj]);
         else line.push(null);
       }
-      // 五连
+      // 成五
       for(let k=0;k<=4;k++){
         if(line[k]===player&&line[k+1]===player&&line[k+2]===player&&line[k+3]===player&&line[k+4]===player) score+=100000;
       }

@@ -1,4 +1,6 @@
 const GameEngine = require('./engine.js');
+const Pvp = require('./pvp.js');
+const Rank = require('./rank.js');
 
 const canvas = wx.createCanvas();
 const ctx = canvas.getContext('2d');
@@ -63,6 +65,28 @@ let boardGridCacheSize = 0;
 let appActive = true;
 let winCellMap = null;
 
+// 好友对战：分享邀请一次，之后房间服务实时同步
+let pvpRoomId = '';
+let pvpMySide = 1;
+let pvpVer = 0;
+let pvpWaiting = false;
+let pvpBusy = false;
+let statsRecorded = false;
+let rankAnim = null;
+let rankRefreshTimers = [];
+let rankCard = null;
+let openDataContext = null;
+let fontsWarmed = false;
+let bootPaintTimer = null;
+
+try {
+  if (typeof wx.getOpenDataContext === 'function') {
+    openDataContext = wx.getOpenDataContext();
+  }
+} catch (e) {
+  openDataContext = null;
+}
+
 try {
   logoImg = wx.createImage();
   logoImg.onload = () => {
@@ -81,6 +105,7 @@ try {
 let coverFont = 'KaiTi, STKaiti, STLiti, serif';
 
 function warmupFonts() {
+  if (fontsWarmed) return;
   try {
     ctx.save();
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -94,9 +119,10 @@ function warmupFonts() {
     ctx.font = `bold ${crispFontSize(rpx(36))}px ${coverFont}`;
     ctx.fillText('黑白对弈', -9999, -9999);
     ctx.font = `bold ${crispFontSize(34)}px ${UI_FONT}`;
-    ctx.fillText('开始对弈规则说明返回首页', -9999, -9999);
+    ctx.fillText('开始对弈好友对战排行榜规则说明返回首页', -9999, -9999);
     ctx.globalAlpha = 1;
     ctx.restore();
+    fontsWarmed = true;
   } catch (e) {}
 }
 
@@ -106,6 +132,46 @@ function clearOppTimer() {
     oppTimer = null;
   }
   oppPending = false;
+}
+
+function stopRankAnim() {
+  if (rankAnim != null) {
+    try {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rankAnim);
+    } catch (e) {}
+    try {
+      clearTimeout(rankAnim);
+    } catch (e) {}
+    rankAnim = null;
+  }
+  if (rankRefreshTimers && rankRefreshTimers.length) {
+    for (let i = 0; i < rankRefreshTimers.length; i++) {
+      try {
+        clearTimeout(rankRefreshTimers[i]);
+      } catch (e) {}
+    }
+    rankRefreshTimers = [];
+  }
+  try {
+    if (openDataContext) openDataContext.postMessage({ type: 'hide' });
+  } catch (e) {}
+}
+
+function releasePaintCaches() {
+  bgCache = null;
+  boardGridCache = null;
+  boardGridCacheSize = 0;
+}
+
+function killGameSession(keepHomeBg) {
+  clearOppTimer();
+  stopRankAnim();
+  clearPvpSession();
+  game.reset();
+  releaseBoardCaches();
+  if (!keepHomeBg) {
+    bgCache = null;
+  }
 }
 
 function invalidateWinCellMap() {
@@ -138,13 +204,258 @@ function resetGameState() {
 }
 
 // 返回首页 / 切后台：停掉对局任务，释放对局相关内存
-function killGameSession(keepHomeBg) {
-  clearOppTimer();
-  game.reset();
-  releaseBoardCaches();
-  if (!keepHomeBg) {
-    bgCache = null;
+function clearPvpSession() {
+  try {
+    Pvp.stopSync();
+  } catch (e) {}
+  pvpRoomId = '';
+  pvpMySide = 1;
+  pvpVer = 0;
+  pvpWaiting = false;
+  pvpBusy = false;
+}
+
+function isPvpMode() {
+  return !!game.pvp;
+}
+
+function buildPvpShareQuery() {
+  if (!pvpRoomId) return '';
+  return Pvp.buildInviteQuery(pvpRoomId);
+}
+
+function getPvpSharePayload() {
+  const title = pvpWaiting
+    ? '妙子连珠 · 邀请你好友对战'
+    : game.gameOver
+      ? (game.winner === pvpMySide ? '我赢了！来妙子连珠再战一局' : '这局惜败，妙子连珠再来一盘')
+      : '妙子连珠 · 好友对战进行中';
+  return {
+    title,
+    imageUrl: 'images/logo.jpg',
+    query: buildPvpShareQuery()
+  };
+}
+
+function sharePvpNow() {
+  if (!pvpRoomId) return;
+  try {
+    wx.shareAppMessage(getPvpSharePayload());
+  } catch (e) {
+    try {
+      wx.showToast({ title: '请点右上角转发', icon: 'none' });
+    } catch (err) {}
   }
+}
+
+function applyRemotePvpState(state) {
+  if (!state || !pvpRoomId) return;
+  if (state.rid && state.rid !== pvpRoomId) return;
+  if (state.ver < pvpVer) return;
+
+  const wasWaiting = pvpWaiting;
+  pvpVer = state.ver;
+  if (state.status === 'waiting') pvpWaiting = true;
+  else pvpWaiting = false;
+
+  game.importPvpState({
+    board: state.board,
+    currentPlayer: state.currentPlayer,
+    gameOver: state.gameOver,
+    winner: state.winner,
+    lastMove: state.lastMove
+  });
+
+  if (state.gameOver) preparePvpResultCopy();
+  else {
+    resultTitle = '';
+    resultSub = '';
+    invalidateWinCellMap();
+  }
+
+  if (wasWaiting && !pvpWaiting) {
+    try {
+      wx.showToast({ title: '好友已加入，开始对弈', icon: 'none' });
+    } catch (e) {}
+  }
+
+  screen = 'game';
+  schedulePaint(true);
+}
+
+function onPvpPeerEvent() {
+  if (pvpMySide !== 1) return;
+  if (!pvpWaiting) return;
+  pvpWaiting = false;
+  schedulePaint(true);
+  try {
+    wx.showToast({ title: '好友已加入，开始对弈', icon: 'none' });
+  } catch (e) {}
+  try {
+    Pvp.notifyReady({
+      ver: pvpVer,
+      currentPlayer: game.currentPlayer,
+      boardStr: Pvp.encodeBoard(game.board)
+    });
+  } catch (e) {}
+}
+
+function bindPvpRoom(ai) {
+  pvpRoomId = ai;
+  Pvp.startSync(ai, {
+    onState: (state) => applyRemotePvpState(state),
+    onPeer: () => onPvpPeerEvent()
+  });
+}
+
+function showPvpSetupError(err) {
+  const msg = (err && err.message) || Pvp.getLastError() || '房间服务不可用';
+  try {
+    wx.showModal({
+      title: '无法开启好友对战',
+      content: `${msg}\n\n${Pvp.getSetupHint()}`,
+      showCancel: false
+    });
+  } catch (e) {
+    try {
+      wx.showToast({ title: '好友对战暂不可用', icon: 'none' });
+    } catch (err2) {}
+  }
+}
+
+function startPvpAsHost() {
+  clearOppTimer();
+  clearPvpSession();
+  try {
+    wx.showLoading({ title: '创建房间...', mask: true });
+  } catch (e) {}
+
+  Pvp.createRoom()
+    .then((res) => {
+      try {
+        wx.hideLoading();
+      } catch (e) {}
+      pvpMySide = 1;
+      pvpVer = (res.state && res.state.ver) || 0;
+      pvpWaiting = true;
+      statsRecorded = false;
+      game.startPvp();
+      resultTitle = '';
+      resultSub = '';
+      invalidateWinCellMap();
+      screen = 'game';
+      bindPvpRoom(res.accessInfo || res.rid);
+      schedulePaint(true);
+      try {
+        wx.showModal({
+          title: '邀请好友对战',
+          content: '你执黑棋先手。请用手机微信打开开发版/体验版，分享给好友；对方也需真机进入。模拟器无法测试房间对战。',
+          confirmText: '去邀请',
+          cancelText: '稍后',
+          success(r) {
+            if (r.confirm) sharePvpNow();
+          }
+        });
+      } catch (e) {
+        sharePvpNow();
+      }
+    })
+    .catch((err) => {
+      try {
+        wx.hideLoading();
+      } catch (e) {}
+      clearPvpSession();
+      screen = 'home';
+      schedulePaint(true);
+      showPvpSetupError(err);
+    });
+}
+
+function joinPvpByQuery(query) {
+  const invite = Pvp.parseInvite(query);
+  if (!invite) return false;
+
+  const ai = invite.accessInfo;
+  if (pvpRoomId && ai === pvpRoomId && game.pvp) {
+    schedulePaint(true);
+    return true;
+  }
+
+  clearOppTimer();
+  clearPvpSession();
+  try {
+    wx.showLoading({ title: '加入房间...', mask: true });
+  } catch (e) {}
+
+  Pvp.joinRoom(ai)
+    .then((res) => {
+      try {
+        wx.hideLoading();
+      } catch (e) {}
+      pvpMySide = res.mySide;
+      pvpVer = (res.state && res.state.ver) || 0;
+      pvpWaiting = false;
+      statsRecorded = false;
+      game.startPvp();
+      resultTitle = '';
+      resultSub = '';
+      invalidateWinCellMap();
+      screen = 'game';
+      bindPvpRoom(res.accessInfo || res.rid);
+      schedulePaint(true);
+      try {
+        wx.showToast({ title: '你执白棋，已加入对局', icon: 'none' });
+      } catch (e) {}
+    })
+    .catch((err) => {
+      try {
+        wx.hideLoading();
+      } catch (e) {}
+      clearPvpSession();
+      screen = 'home';
+      schedulePaint(true);
+      showPvpSetupError(err);
+    });
+  return true;
+}
+
+function tryConsumePvpQuery(query) {
+  return joinPvpByQuery(query);
+}
+
+function submitPvpMove(i, j) {
+  if (pvpBusy || pvpWaiting || !pvpRoomId) return;
+  if (game.currentPlayer !== pvpMySide) {
+    try {
+      wx.showToast({ title: '请等待对方落子', icon: 'none' });
+    } catch (e) {}
+    return;
+  }
+
+  const moved = game.placeAt(i, j);
+  if (!moved) return;
+
+  pvpBusy = true;
+  pvpVer += 1;
+  if (game.gameOver) preparePvpResultCopy();
+  schedulePaint(true);
+
+  Pvp.pushMove(pvpRoomId, {
+    boardStr: Pvp.encodeBoard(game.board),
+    currentPlayer: game.currentPlayer,
+    ver: pvpVer,
+    gameOver: game.gameOver,
+    winner: game.winner,
+    lastMove: game.oppLastMove
+  })
+    .catch(() => {
+      try {
+        wx.showToast({ title: '同步失败，请检查网络', icon: 'none' });
+      } catch (e) {}
+    })
+    .then(() => {
+      pvpBusy = false;
+    });
 }
 
 function rpx(r) {
@@ -370,6 +681,7 @@ function drawLogoMark(cx, cy, size) {
 }
 
 function renderHome() {
+  // 封面品牌区：恢复原版字号与疏朗间距
   const logoSize = Math.min(W * 0.5, H * 0.26);
   const logoY = SAFE_TOP + rpx(24) + logoSize / 2;
   drawLogoMark(W / 2, logoY, logoSize);
@@ -397,11 +709,122 @@ function renderHome() {
   const tagY = divY + rpx(44);
   drawText('黑白对弈 · 连珠制胜', W / 2, tagY, rpx(24), '#8D6E63', 'center', UI_FONT, '600');
 
+  // 底部四按钮：保持原版按钮宽度；仅在必要时压缩与标语间距，不挤标题区
   const bw = rpx(320);
-  const bh = rpx(84);
-  const btnTop = Math.min(H * 0.74, tagY + rpx(64));
-  addButton('start', (W - bw) / 2, btnTop, bw, bh, '开始对弈');
-  addButton('rules', (W - bw) / 2, btnTop + bh + rpx(28), bw, bh, '规则说明', 'alt');
+  const bh = rpx(72);
+  const gap = rpx(22);
+  const stackH = bh * 4 + gap * 3;
+  const bottomPad = rpx(32);
+  let btnTop = tagY + rpx(56);
+  const maxBtnTop = H - bottomPad - stackH;
+  if (btnTop > maxBtnTop) btnTop = Math.max(tagY + rpx(28), maxBtnTop);
+  const left = (W - bw) / 2;
+
+  addButton('start', left, btnTop, bw, bh, '开始对弈');
+  addButton('pvp', left, btnTop + bh + gap, bw, bh, '好友对战', 'alt');
+  addButton('rank', left, btnTop + (bh + gap) * 2, bw, bh, '排行榜', 'alt');
+  addButton('rules', left, btnTop + (bh + gap) * 3, bw, bh, '规则说明', 'alt');
+}
+
+function openRankBoard() {
+  // 先清掉上一轮补帧定时器（不要 post hide，避免刚进入又被清屏）
+  if (rankAnim != null) {
+    try {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rankAnim);
+    } catch (e) {}
+    try {
+      clearTimeout(rankAnim);
+    } catch (e) {}
+    rankAnim = null;
+  }
+  if (rankRefreshTimers && rankRefreshTimers.length) {
+    for (let i = 0; i < rankRefreshTimers.length; i++) {
+      try {
+        clearTimeout(rankRefreshTimers[i]);
+      } catch (e) {}
+    }
+    rankRefreshTimers = [];
+  }
+
+  Rank.ensureSynced();
+  screen = 'rank';
+  const cardW = W * 0.86;
+  const cardH = Math.min(H * 0.56, rpx(720));
+  const cardX = (W - cardW) / 2;
+  const cardY = SAFE_TOP + rpx(120);
+  rankCard = { x: cardX, y: cardY, w: cardW, h: cardH };
+
+  try {
+    if (openDataContext && openDataContext.canvas) {
+      // 主域必须先设定 sharedCanvas 物理尺寸，否则开放域文字会错位/溢出
+      openDataContext.canvas.width = Math.floor(cardW * DPR);
+      openDataContext.canvas.height = Math.floor(cardH * DPR);
+      openDataContext.postMessage({
+        type: 'show',
+        width: cardW,
+        height: cardH,
+        dpr: DPR
+      });
+    }
+  } catch (e) {}
+
+  // 开放域异步绘制：稀疏补帧即可，禁止 60fps 常驻循环（易发热）
+  const delays = [0, 120, 360, 900, 1800];
+  for (let i = 0; i < delays.length; i++) {
+    const t = setTimeout(() => {
+      if (screen !== 'rank' || !appActive) return;
+      render();
+    }, delays[i]);
+    rankRefreshTimers.push(t);
+  }
+}
+
+function renderRank() {
+  drawCoverText('排行榜', W / 2, SAFE_TOP + rpx(70), rpx(44), COLORS.title, rpx(8), null, 'bold');
+
+  const card = rankCard || {
+    x: (W - W * 0.86) / 2,
+    y: SAFE_TOP + rpx(120),
+    w: W * 0.86,
+    h: Math.min(H * 0.56, rpx(720))
+  };
+
+  roundRect(card.x, card.y, card.w, card.h, 18);
+  ctx.fillStyle = COLORS.card;
+  ctx.fill();
+  ctx.strokeStyle = COLORS.cardBorder;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  if (openDataContext && openDataContext.canvas) {
+    try {
+      ctx.save();
+      roundRect(card.x, card.y, card.w, card.h, 18);
+      ctx.clip();
+      ctx.drawImage(openDataContext.canvas, card.x, card.y, card.w, card.h);
+      ctx.restore();
+    } catch (e) {
+      drawText('排行榜加载中…', W / 2, card.y + card.h / 2, rpx(28), COLORS.subtitle, 'center', UI_FONT, '500');
+    }
+  } else {
+    drawText('请在真机微信中查看排行榜', W / 2, card.y + card.h / 2, rpx(28), COLORS.subtitle, 'center', UI_FONT, '500');
+  }
+
+  const summary = Rank.getSummary();
+  drawText(
+    `我的战绩：${summary.wins}胜 ${summary.losses}负 · 胜率 ${summary.winRate.toFixed(1)}%`,
+    W / 2,
+    card.y + card.h + rpx(36),
+    rpx(24),
+    COLORS.subtitle,
+    'center',
+    UI_FONT,
+    '500'
+  );
+
+  const bw = rpx(300);
+  const bh = rpx(76);
+  addButton('backHome', (W - bw) / 2, Math.min(H - rpx(120), card.y + card.h + rpx(70)), bw, bh, '返回首页');
 }
 
 function renderRules() {
@@ -421,8 +844,7 @@ function renderRules() {
   const lines = [
     '1. 先手黑棋，后手白棋。',
     '2. 轮流落子，同色连续五格即胜。',
-    '3. 棋盘为 15×15 格。',
-    '4. 本局你执黑棋先行。'
+    '3. 棋盘为 15×15 格。'
   ];
   const lineSize = Math.max(17, Math.round(rpx(32)));
   const lineGap = Math.round(rpx(52));
@@ -589,7 +1011,24 @@ function drawStatusBar() {
   const layout = getBoardLayout();
   const y = layout.statusTop + rpx(18);
   let status;
-  if (!game.gameStarted) {
+  let sub = '';
+
+  if (isPvpMode()) {
+    const sideText = pvpMySide === 1 ? '你执黑棋' : '你执白棋';
+    if (pvpWaiting) {
+      status = '等待好友加入';
+      sub = `${sideText} · 请分享邀请`;
+    } else if (game.gameOver) {
+      status = game.winner === pvpMySide ? '你赢了' : '你输了';
+      sub = sideText;
+    } else if (game.currentPlayer === pvpMySide) {
+      status = '轮到你落子';
+      sub = sideText;
+    } else {
+      status = '等待对方落子';
+      sub = sideText;
+    }
+  } else if (!game.gameStarted) {
     status = '请选择关卡';
   } else if (game.gameOver) {
     status = game.winner === 1 ? '你赢了' : '你输了';
@@ -601,11 +1040,13 @@ function drawStatusBar() {
 
   const statusSize = Math.max(18, Math.round(rpx(34)));
   const statusColor = game.gameOver
-    ? (game.winner === 1 ? COLORS.win : COLORS.lose)
+    ? ((isPvpMode() ? game.winner === pvpMySide : game.winner === 1) ? COLORS.win : COLORS.lose)
     : COLORS.title;
   drawText(status, W / 2, y, statusSize, statusColor, 'center', UI_FONT, 'bold');
 
-  if (game.gameStarted) {
+  if (isPvpMode()) {
+    drawText(sub, W / 2, y + rpx(36), Math.max(14, Math.round(rpx(26))), COLORS.subtitle, 'center', UI_FONT, '500');
+  } else if (game.gameStarted) {
     drawText(`第 ${game.level} 关`, W / 2, y + rpx(36), Math.max(14, Math.round(rpx(26))), COLORS.subtitle, 'center', UI_FONT, '500');
   }
 }
@@ -613,7 +1054,7 @@ function drawStatusBar() {
 function drawResultModal() {
   if (!game.gameOver || !game.gameStarted) return;
 
-  const isWin = game.winner === 1;
+  const isWin = isPvpMode() ? game.winner === pvpMySide : game.winner === 1;
   const layout = getBoardLayout();
   const title = resultTitle || (isWin ? pick(WIN_TITLES) : pick(LOSE_TITLES));
   const sub = resultSub || (isWin ? pick(WIN_SUBS) : pick(LOSE_SUBS));
@@ -643,7 +1084,10 @@ function drawResultModal() {
   const gap = rpx(18);
   const by = cardY + cardH - pad - bh;
 
-  if (isWin && game.level < 2) {
+  if (isPvpMode()) {
+    addButton('pvpAgain', (W - bw * 2 - gap) / 2, by, bw, bh, '再开一局');
+    addButton('backHome', (W - bw * 2 - gap) / 2 + bw + gap, by, bw, bh, '返回首页', 'alt');
+  } else if (isWin && game.level < 2) {
     addButton('nextLevel', (W - bw * 2 - gap) / 2, by, bw, bh, '下一关');
     addButton('restart', (W - bw * 2 - gap) / 2 + bw + gap, by, bw, bh, '再来一局', 'alt');
   } else {
@@ -693,6 +1137,13 @@ function renderGame() {
 
   if (game.gameOver) {
     drawResultModal();
+  } else if (isPvpMode()) {
+    if (pvpWaiting) {
+      addButton('pvpShare', (W - bw * 2 - gap) / 2, by, bw, bh, '邀请好友');
+      addButton('backHome', (W - bw * 2 - gap) / 2 + bw + gap, by, bw, bh, '返回首页', 'alt');
+    } else {
+      addButton('backHome', (W - bw) / 2, by, bw, bh, '返回首页', 'alt');
+    }
   } else if (game.undoCount > 0) {
     addButton('undo', (W - bw * 2 - gap) / 2, by, bw, bh, `悔棋(${game.undoCount})`);
     addButton('backHome', (W - bw * 2 - gap) / 2 + bw + gap, by, bw, bh, '返回首页', 'alt');
@@ -724,6 +1175,9 @@ function render() {
       break;
     case 'rules':
       renderRules();
+      break;
+    case 'rank':
+      renderRank();
       break;
     case 'game':
       renderGame();
@@ -759,25 +1213,60 @@ function prepareResultCopy() {
   resultTitle = isWin ? pick(WIN_TITLES) : pick(LOSE_TITLES);
   resultSub = isWin ? pick(WIN_SUBS) : pick(LOSE_SUBS);
   rebuildWinCellMap();
+  if (!statsRecorded) {
+    statsRecorded = true;
+    Rank.recordResult(isWin);
+  }
+}
+
+function preparePvpResultCopy() {
+  const iWin = game.winner === pvpMySide;
+  resultTitle = iWin ? pick(WIN_TITLES) : pick(LOSE_TITLES);
+  resultSub = iWin ? pick(WIN_SUBS) : pick(LOSE_SUBS);
+  rebuildWinCellMap();
+  if (!statsRecorded) {
+    statsRecorded = true;
+    Rank.recordResult(iWin);
+  }
 }
 
 function handleAction(id) {
   switch (id) {
     case 'start':
       clearOppTimer();
+      clearPvpSession();
+      statsRecorded = false;
       screen = 'game';
       resetGameState();
       break;
+    case 'pvp':
+      statsRecorded = false;
+      startPvpAsHost();
+      return;
+    case 'pvpShare':
+      sharePvpNow();
+      return;
+    case 'pvpAgain':
+      statsRecorded = false;
+      startPvpAsHost();
+      return;
+    case 'rank':
+      clearOppTimer();
+      openRankBoard();
+      return;
     case 'rules':
       clearOppTimer();
+      stopRankAnim();
       screen = 'rules';
       break;
     case 'backHome':
+      stopRankAnim();
       screen = 'home';
       killGameSession(true);
       break;
     case 'level1':
       clearOppTimer();
+      statsRecorded = false;
       game.startLevel(1);
       resultTitle = '';
       resultSub = '';
@@ -785,6 +1274,7 @@ function handleAction(id) {
       break;
     case 'level2':
       clearOppTimer();
+      statsRecorded = false;
       game.startLevel(2);
       resultTitle = '';
       resultSub = '';
@@ -798,6 +1288,7 @@ function handleAction(id) {
       return;
     case 'restart': {
       clearOppTimer();
+      statsRecorded = false;
       const level = game.level || 1;
       game.reset();
       game.startLevel(level);
@@ -808,6 +1299,7 @@ function handleAction(id) {
     }
     case 'nextLevel': {
       clearOppTimer();
+      statsRecorded = false;
       const next = Math.min(2, (game.level || 1) + 1);
       game.reset();
       game.startLevel(next);
@@ -824,6 +1316,7 @@ function handleAction(id) {
 
 function handleTouch(x, y) {
   if (!appActive || oppPending) return;
+  if (isPvpMode() && pvpBusy) return;
   const btnId = hitButton(x, y);
   if (btnId) {
     handleAction(btnId);
@@ -833,6 +1326,17 @@ function handleTouch(x, y) {
   if (screen !== 'game' || !game.gameStarted || game.gameOver) return;
   const grid = touchToGrid(x, y);
   if (!grid) return;
+
+  if (isPvpMode()) {
+    if (pvpWaiting) {
+      try {
+        wx.showToast({ title: '请先邀请好友加入', icon: 'none' });
+      } catch (e) {}
+      return;
+    }
+    submitPvpMove(grid[0], grid[1]);
+    return;
+  }
 
   const moved = game.playerMove(grid[0], grid[1]);
   if (!moved) return;
@@ -848,10 +1352,21 @@ function handleTouch(x, y) {
         oppPending = false;
         return;
       }
-      game.opponentMove();
-      oppPending = false;
-      if (game.gameOver) prepareResultCopy();
-      render();
+      // 下一帧再算招，避免与触控同帧抢主线程
+      const runOpp = () => {
+        if (!appActive || screen !== 'game' || game.gameOver) {
+          oppPending = false;
+          return;
+        }
+        try {
+          game.opponentMove();
+        } catch (e) {}
+        oppPending = false;
+        if (game.gameOver) prepareResultCopy();
+        if (appActive) render();
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(runOpp);
+      else runOpp();
     }, 280);
   }
 }
@@ -865,20 +1380,33 @@ wx.onTouchStart(onTouchStart);
 
 wx.onHide(() => {
   appActive = false;
-  // 切后台：只停掉程序方落子定时任务，避免后台继续算导致发热；保留对局进度
+  // 切后台：停掉落子定时器与排行榜刷新，避免后台继续绘制/计算导致发热
   clearOppTimer();
+  stopRankAnim();
 });
 
-wx.onShow(() => {
+wx.onShow((res) => {
   appActive = true;
-  schedulePaint(true);
+  try {
+    if (res && res.query && tryConsumePvpQuery(res.query)) {
+      schedulePaint(true);
+      return;
+    }
+  } catch (e) {}
+  if (screen === 'rank') openRankBoard();
+  else schedulePaint(true);
 });
 
 // 小游戏退出前释放全部缓存与对局状态
 if (typeof wx.onUnload === 'function') {
   wx.onUnload(() => {
     appActive = false;
+    if (bootPaintTimer != null) {
+      clearTimeout(bootPaintTimer);
+      bootPaintTimer = null;
+    }
     killGameSession(false);
+    releasePaintCaches();
   });
 }
 
@@ -886,9 +1414,8 @@ if (typeof wx.onUnload === 'function') {
 if (typeof wx.onMemoryWarning === 'function') {
   wx.onMemoryWarning(() => {
     clearOppTimer();
-    bgCache = null;
-    boardGridCache = null;
-    boardGridCacheSize = 0;
+    stopRankAnim();
+    releasePaintCaches();
   });
 }
 
@@ -898,17 +1425,52 @@ function prepareCanvas() {
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
-    bgCache = null;
-    boardGridCache = null;
-    boardGridCacheSize = 0;
+    releasePaintCaches();
   }
 }
 
 function schedulePaint(force) {
   if (!appActive && !force) return;
   prepareCanvas();
-  warmupFonts();
+  if (!fontsWarmed) warmupFonts();
   render();
+}
+
+function setupShare() {
+  // 小游戏默认关闭分享；不调用 showShareMenu / onShare* 时，菜单会显示「当前页面不可转发/分享」
+  try {
+    if (typeof wx.showShareMenu === 'function') {
+      wx.showShareMenu({
+        withShareTicket: true,
+        menus: ['shareAppMessage', 'shareTimeline']
+      });
+    }
+  } catch (e) {}
+
+  const sharePayload = () => {
+    if (isPvpMode() && pvpRoomId) return getPvpSharePayload();
+    return {
+      title: '妙子连珠 · 黑白对弈',
+      imageUrl: 'images/logo.jpg',
+      query: ''
+    };
+  };
+
+  try {
+    if (typeof wx.onShareAppMessage === 'function') {
+      wx.onShareAppMessage(sharePayload);
+    }
+  } catch (e) {}
+
+  try {
+    if (typeof wx.onShareTimeline === 'function') {
+      wx.onShareTimeline(() => ({
+        title: '妙子连珠 · 黑白对弈',
+        imageUrl: 'images/logo.jpg',
+        query: isPvpMode() ? buildPvpShareQuery() : ''
+      }));
+    }
+  } catch (e) {}
 }
 
 function boot() {
@@ -917,23 +1479,30 @@ function boot() {
     ensureBgCache();
   } catch (e) {}
   warmupFonts();
+  setupShare();
+  try {
+    Rank.ensureSynced();
+  } catch (e) {}
+
+  try {
+    const launch = wx.getLaunchOptionsSync && wx.getLaunchOptionsSync();
+    if (launch && launch.query) tryConsumePvpQuery(launch.query);
+  } catch (e) {}
 
   // 等两帧后再首绘：保证首页一开始就是清晰字
   const firstPaint = () => {
     if (!appActive) return;
-    warmupFonts();
     render();
   };
 
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => {
-      warmupFonts();
       requestAnimationFrame(firstPaint);
     });
   } else {
     firstPaint();
   }
-  setTimeout(firstPaint, 160);
+  bootPaintTimer = setTimeout(firstPaint, 160);
 }
 
 boot();

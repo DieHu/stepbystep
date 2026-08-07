@@ -37,7 +37,13 @@
       { "type": "file", "value": "prj.md" },
       { "type": "file", "value": ".eslintrc.js" },
       { "type": "folder", "value": "fonts" },
-      { "type": "folder", "value": ".vscode" }
+      { "type": "folder", "value": ".vscode" },
+      { "type": "folder", "value": "softcopy" },
+      { "type": "suffix", "value": ".md" },
+      { "type": "suffix", "value": ".docx" },
+      { "type": "suffix", "value": ".pdf" },
+      { "type": "suffix", "value": ".ps1" },
+      { "type": "folder", "value": ".git" }
     ],
     "include": []
   },

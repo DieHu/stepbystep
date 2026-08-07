@@ -14,11 +14,13 @@ class GameEngine {
     this.winLine = null;
     this.undoCount = 3;
     this.history = [];
+    this.pvp = false;
   }
 
   startLevel(level) {
     this.level = level;
     this.gameStarted = true;
+    this.pvp = false;
     this.board = Array.from({ length: 15 }, () => Array(15).fill(0));
     this.currentPlayer = 1;
     this.gameOver = false;
@@ -27,6 +29,64 @@ class GameEngine {
     this.oppLastMove = null;
     this.history = [];
     this.undoCount = 3;
+  }
+
+  startPvp() {
+    this.level = 0;
+    this.gameStarted = true;
+    this.pvp = true;
+    this.board = Array.from({ length: 15 }, () => Array(15).fill(0));
+    this.currentPlayer = 1;
+    this.gameOver = false;
+    this.winner = null;
+    this.winLine = null;
+    this.oppLastMove = null;
+    this.history = [];
+    this.undoCount = 0;
+  }
+
+  // 好友对战：轮到谁就落谁的子
+  placeAt(i, j) {
+    if (this.gameOver || !this.gameStarted) return false;
+    if (i < 0 || i >= 15 || j < 0 || j >= 15 || this.board[i][j] !== 0) return false;
+    const player = this.currentPlayer;
+    this.board[i][j] = player;
+    this.oppLastMove = [i, j];
+    if (this.checkWin(i, j, player, this.board)) {
+      this.gameOver = true;
+      this.winner = player;
+      this.winLine = this.findWinningLine(i, j, player, this.board);
+      return true;
+    }
+    this.currentPlayer = player === 1 ? 2 : 1;
+    this.gameOver = false;
+    return true;
+  }
+
+  importPvpState(state) {
+    this.pvp = true;
+    this.level = 0;
+    this.gameStarted = true;
+    this.undoCount = 0;
+    this.history = [];
+    this.board = state.board.map(row => row.slice());
+    this.currentPlayer = state.currentPlayer === 2 ? 2 : 1;
+    this.gameOver = !!state.gameOver;
+    this.winner = state.winner === 1 || state.winner === 2 ? state.winner : null;
+    this.oppLastMove = state.lastMove ? [state.lastMove[0], state.lastMove[1]] : null;
+    this.winLine = null;
+    if (this.gameOver && this.winner) {
+      for (let i = 0; i < 15 && !this.winLine; i++) {
+        for (let j = 0; j < 15; j++) {
+          if (this.board[i][j] !== this.winner) continue;
+          const line = this.findWinningLine(i, j, this.winner, this.board);
+          if (line) {
+            this.winLine = line;
+            break;
+          }
+        }
+      }
+    }
   }
 
   pushHistory() {
@@ -79,7 +139,7 @@ class GameEngine {
     return list;
   }
 
-  // 一次方向扫描：连子 + 威胁 + 评分（对齐效率优化前的 evaluatePoint 权重）
+  // 一次方向扫描：连子形态与评分一并计算
   probePoint(i, j, player, board) {
     let openThree = 0;
     let halfFour = 0;
@@ -174,7 +234,7 @@ class GameEngine {
     return false;
   }
 
-  // 轻量不安全：复用急所列表 + wouldWin，等价于优化前 findWinningMove 判定
+  // 轻量不安全检测：复用急所列表做成五探测
   isUnsafeOppMove(board, i, j, sharedCands) {
     board[i][j] = 2;
     const cands = sharedCands || this.getCandidates(board, 2, 0);
@@ -201,7 +261,7 @@ class GameEngine {
     if (list.length > limit) list.length = limit;
   }
 
-  // 单次遍历还原优化前的急所分类；进攻类保留前几名，避免最优不安全时直接放弃进攻
+  // 单次遍历完成急所分类；进攻类保留前几名，最优不安全时改用次优
   scanUrgentMoves(board, candidates) {
     const best = {
       win2: null,
@@ -209,9 +269,9 @@ class GameEngine {
       four2: [],
       four1: null,
       four1Score: -1,
-      fork2: [],
-      fork1: null,
-      fork1Rank: -1,
+      dual2: [],
+      dual1: null,
+      dual1Rank: -1,
       three1: null,
       three1Rank: -1,
       three2: []
@@ -239,7 +299,7 @@ class GameEngine {
       else if (a.halfFour >= 1 && a.openThree >= 1) rank2 = 340;
       else if (a.openThree >= 2) rank2 = 300;
       else if (a.halfFour >= 1) rank2 = 250;
-      if (rank2 >= 250) this.pushRanked(best.fork2, { move: [i, j], score: rank2 }, 5);
+      if (rank2 >= 250) this.pushRanked(best.dual2, { move: [i, j], score: rank2 }, 5);
 
       let t2 = -1;
       if (a.openThree >= 2) t2 = 300;
@@ -268,9 +328,9 @@ class GameEngine {
       else if (p.halfFour >= 1 && p.openThree >= 1) rank1 = 340;
       else if (p.openThree >= 2) rank1 = 300;
       else if (p.halfFour >= 1) rank1 = 250;
-      if (rank1 > best.fork1Rank) {
-        best.fork1Rank = rank1;
-        best.fork1 = [i, j];
+      if (rank1 > best.dual1Rank) {
+        best.dual1Rank = rank1;
+        best.dual1 = [i, j];
       }
 
       let t1 = -1;
@@ -318,7 +378,7 @@ class GameEngine {
     const board = this.board;
     const level = this.level;
 
-    // 急所只生成一次 + 单次分类（效率）；决策优先级对齐优化前版本（难度）
+    // 急所只生成一次并单次分类，兼顾效率与对局强度
     const urgent = this.getCandidates(board, 2, 0);
     const found = this.scanUrgentMoves(board, urgent);
 
@@ -331,16 +391,16 @@ class GameEngine {
       const move = this.findBestMoveByScore(board, 1, urgent);
       if (move) return this.placeOppMove(move);
     } else {
-      // 做四 → 拦四 → 双威胁进攻 → 拦对方双威胁 → 拦活三 → 做活三 → 强评分
+      // 做四 → 拦四 → 双线进攻 → 拦对方双线 → 拦活三 → 做活三 → 强评分
       let move = this.pickSafeMove(board, found.four2, urgent);
       if (move) return this.placeOppMove(move);
 
       if (found.four1) return this.placeOppMove(found.four1);
 
-      move = this.pickSafeMove(board, found.fork2, urgent);
+      move = this.pickSafeMove(board, found.dual2, urgent);
       if (move) return this.placeOppMove(move);
 
-      if (found.fork1Rank >= 250) return this.placeOppMove(found.fork1);
+      if (found.dual1Rank >= 250) return this.placeOppMove(found.dual1);
 
       if (found.three1Rank >= 100) return this.placeOppMove(found.three1);
 
@@ -416,7 +476,7 @@ class GameEngine {
   findBestMoveByScore(board, level, sharedUrgent) {
     const hard = level === 2;
     const candidates = this.pickScoreCandidates(sharedUrgent, hard);
-    // 对齐效率优化前的攻防权重
+    // 按关卡设置攻防评分权重
     const attackW = hard ? 1.7 : 1.05;
     const defendW = hard ? 1.9 : 1.0;
     let best = null;
@@ -449,7 +509,7 @@ class GameEngine {
       board[i][j] = 0;
 
       let score = oppScore * attackW + playerScore * defendW;
-      // 恢复优化前：对每个候选做不安全惩罚（轻量 wouldWin，不再重复 getCandidates）
+      // 对每个候选做不安全惩罚（复用急所列表，避免重复扫描）
       if (hard && this.isUnsafeOppMove(board, i, j, sharedUrgent)) score -= 200000;
 
       if (score > bestScore) {

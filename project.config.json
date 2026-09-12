@@ -39,6 +39,7 @@
       { "type": "folder", "value": "fonts" },
       { "type": "folder", "value": ".vscode" },
       { "type": "folder", "value": "softcopy" },
+      { "type": "folder", "value": "images/promo" },
       { "type": "suffix", "value": ".md" },
       { "type": "suffix", "value": ".docx" },
       { "type": "suffix", "value": ".pdf" },

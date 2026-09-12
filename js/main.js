@@ -65,12 +65,15 @@ let boardGridCacheSize = 0;
 let appActive = true;
 let winCellMap = null;
 
-// 好友对战：分享邀请一次，之后房间服务实时同步
+// 好友对战：分享邀请进房，房间内实时同步
 let pvpRoomId = '';
 let pvpMySide = 1;
 let pvpVer = 0;
 let pvpWaiting = false;
 let pvpBusy = false;
+let pvpRematchCount = 0; // 本房间已完成的「再来一盘」次数
+let pvpRematchWaiting = false; // 我方已发出邀请，等待对方确认
+let pvpRematchBusy = false; // 正在处理确认弹窗，防重复
 let statsRecorded = false;
 let rankAnim = null;
 let rankRefreshTimers = [];
@@ -96,7 +99,7 @@ try {
   logoImg.onerror = () => {
     logoReady = false;
   };
-  logoImg.src = 'images/logo.jpg';
+  logoImg.src = 'images/logo.png';
 } catch (e) {
   logoReady = false;
 }
@@ -117,7 +120,7 @@ function warmupFonts() {
     ctx.font = `bold ${crispFontSize(rpx(70))}px ${coverFont}`;
     ctx.fillText('妙子连珠', -9999, -9999);
     ctx.font = `bold ${crispFontSize(rpx(36))}px ${coverFont}`;
-    ctx.fillText('黑白对弈', -9999, -9999);
+    ctx.fillText('五子棋', -9999, -9999);
     ctx.font = `bold ${crispFontSize(34)}px ${UI_FONT}`;
     ctx.fillText('开始对弈好友对战排行榜规则说明返回首页', -9999, -9999);
     ctx.globalAlpha = 1;
@@ -166,7 +169,17 @@ function releasePaintCaches() {
 function killGameSession(keepHomeBg) {
   clearOppTimer();
   stopRankAnim();
-  clearPvpSession();
+  try {
+    Pvp.stopSync();
+  } catch (e) {}
+  pvpRoomId = '';
+  pvpMySide = 1;
+  pvpVer = 0;
+  pvpWaiting = false;
+  pvpBusy = false;
+  pvpRematchCount = 0;
+  pvpRematchWaiting = false;
+  pvpRematchBusy = false;
   game.reset();
   releaseBoardCaches();
   if (!keepHomeBg) {
@@ -203,16 +216,20 @@ function resetGameState() {
   releaseBoardCaches();
 }
 
-// 返回首页 / 切后台：停掉对局任务，释放对局相关内存
+// 返回首页：软清理监听，保留房间服务登录态
 function clearPvpSession() {
   try {
-    Pvp.stopSync();
+    if (typeof Pvp.resetSession === 'function') Pvp.resetSession();
+    else Pvp.stopSync();
   } catch (e) {}
   pvpRoomId = '';
   pvpMySide = 1;
   pvpVer = 0;
   pvpWaiting = false;
   pvpBusy = false;
+  pvpRematchCount = 0;
+  pvpRematchWaiting = false;
+  pvpRematchBusy = false;
 }
 
 function isPvpMode() {
@@ -232,7 +249,7 @@ function getPvpSharePayload() {
       : '妙子连珠 · 好友对战进行中';
   return {
     title,
-    imageUrl: 'images/logo.jpg',
+    imageUrl: getShareImageUrl(),
     query: buildPvpShareQuery()
   };
 }
@@ -254,6 +271,7 @@ function applyRemotePvpState(state) {
   if (state.ver < pvpVer) return;
 
   const wasWaiting = pvpWaiting;
+  const wasGameOver = !!game.gameOver;
   pvpVer = state.ver;
   if (state.status === 'waiting') pvpWaiting = true;
   else pvpWaiting = false;
@@ -271,6 +289,12 @@ function applyRemotePvpState(state) {
     resultTitle = '';
     resultSub = '';
     invalidateWinCellMap();
+    if (wasGameOver) {
+      statsRecorded = false;
+      try {
+        wx.showToast({ title: '再来一盘，开始对弈', icon: 'none' });
+      } catch (e) {}
+    }
   }
 
   if (wasWaiting && !pvpWaiting) {
@@ -304,7 +328,8 @@ function bindPvpRoom(ai) {
   pvpRoomId = ai;
   Pvp.startSync(ai, {
     onState: (state) => applyRemotePvpState(state),
-    onPeer: () => onPvpPeerEvent()
+    onPeer: () => onPvpPeerEvent(),
+    onControl: (msg) => onPvpRematchControl(msg)
   });
 }
 
@@ -349,7 +374,7 @@ function startPvpAsHost() {
       try {
         wx.showModal({
           title: '邀请好友对战',
-          content: '你执黑棋先手。请用手机微信打开开发版/体验版，分享给好友；对方也需真机进入。模拟器无法测试房间对战。',
+          content: '你执黑棋先手。分享给微信好友，对方进入后即可实时对弈。',
           confirmText: '去邀请',
           cancelText: '稍后',
           success(r) {
@@ -455,6 +480,194 @@ function submitPvpMove(i, j) {
     })
     .then(() => {
       pvpBusy = false;
+    });
+}
+
+/** 同一房间再开一局：邀请方发起，对方确认后才开局 */
+const REMATCH_TAUNTS = [
+  '再来一盘定输赢',
+  '今天谁都不许走',
+  '这一盘必须赢回来',
+  '棋逢对手，再战一局',
+  '输了不算，赢了才算',
+  '放马过来',
+  '有种就再来',
+  '看谁先认输'
+];
+
+function rematchTitleByRound(n) {
+  if (n === 1) return '不服再战';
+  if (n === 2) return '决战到天亮';
+  return pick(REMATCH_TAUNTS);
+}
+
+function leavePvpToHome(toastText) {
+  clearOppTimer();
+  pvpRematchWaiting = false;
+  pvpRematchBusy = false;
+  pvpBusy = false;
+  try {
+    if (typeof Pvp.resetSession === 'function') Pvp.resetSession();
+    else Pvp.stopSync();
+  } catch (e) {}
+  pvpRoomId = '';
+  pvpMySide = 1;
+  pvpVer = 0;
+  pvpWaiting = false;
+  pvpRematchCount = 0;
+  game.reset();
+  releaseBoardCaches();
+  resultTitle = '';
+  resultSub = '';
+  invalidateWinCellMap();
+  screen = 'home';
+  schedulePaint(true);
+  if (toastText) {
+    try {
+      wx.showToast({ title: toastText, icon: 'none' });
+    } catch (e) {}
+  }
+}
+
+function beginRematchGame(roundNo, shouldPush) {
+  pvpRematchWaiting = false;
+  pvpRematchBusy = false;
+  pvpBusy = false;
+  pvpWaiting = false;
+  pvpRematchCount = Math.max(pvpRematchCount, roundNo || pvpRematchCount + 1);
+  pvpVer += 1;
+  statsRecorded = false;
+  game.startPvp();
+  resultTitle = '';
+  resultSub = '';
+  invalidateWinCellMap();
+  screen = 'game';
+  schedulePaint(true);
+
+  if (shouldPush) {
+    Pvp.pushMove(pvpRoomId, {
+      boardStr: Pvp.encodeBoard(game.board),
+      currentPlayer: 1,
+      ver: pvpVer,
+      gameOver: false,
+      winner: null,
+      lastMove: null
+    }).catch(() => {});
+  }
+
+  try {
+    wx.showToast({ title: '再来一盘，开始对弈', icon: 'none' });
+  } catch (e) {}
+}
+
+function onPvpRematchControl(msg) {
+  if (!msg || !pvpRoomId) return;
+  const from = Number(msg.from) === 2 ? 2 : 1;
+  if (from === pvpMySide) return; // 忽略自己发出的广播回环
+
+  if (msg.t === 'rm_req') {
+    if (pvpRematchBusy || pvpRematchWaiting) return;
+    pvpRematchBusy = true;
+    const roundNo = Math.max(1, parseInt(msg.n, 10) || 1);
+    const title = msg.title || rematchTitleByRound(roundNo);
+    try {
+      wx.showModal({
+        title: '再来一盘',
+        content: title,
+        confirmText: '同意',
+        cancelText: '拒绝',
+        success(res) {
+          if (res.confirm) {
+              Pvp.respondRematch({
+              accept: true,
+              n: roundNo,
+              from: pvpMySide,
+              ver: pvpVer
+            })
+              .then(() => beginRematchGame(roundNo, true))
+              .catch(() => {
+                pvpRematchBusy = false;
+                try {
+                  wx.showToast({ title: '同步失败，请重试', icon: 'none' });
+                } catch (e) {}
+              });
+          } else {
+            Pvp.respondRematch({
+              accept: false,
+              n: roundNo,
+              from: pvpMySide,
+              ver: pvpVer
+            })
+              .catch(() => {})
+              .then(() => leavePvpToHome('已拒绝再战'));
+          }
+        },
+        fail() {
+          pvpRematchBusy = false;
+        }
+      });
+    } catch (e) {
+      pvpRematchBusy = false;
+    }
+    return;
+  }
+
+  if (msg.t === 'rm_ok') {
+    if (!pvpRematchWaiting && !game.gameOver) return;
+    const roundNo = Math.max(1, parseInt(msg.n, 10) || pvpRematchCount + 1);
+    beginRematchGame(roundNo, false);
+    return;
+  }
+
+  if (msg.t === 'rm_no') {
+    leavePvpToHome('对方拒绝再战');
+  }
+}
+
+function rematchPvp() {
+  if (!pvpRoomId || pvpBusy || pvpWaiting) {
+    try {
+      wx.showToast({ title: '请先邀请好友加入', icon: 'none' });
+    } catch (e) {}
+    return;
+  }
+  if (!game.gameOver) {
+    try {
+      wx.showToast({ title: '对局尚未结束', icon: 'none' });
+    } catch (e) {}
+    return;
+  }
+  if (pvpRematchWaiting || pvpRematchBusy) {
+    try {
+      wx.showToast({ title: '等待对方确认中', icon: 'none' });
+    } catch (e) {}
+    return;
+  }
+
+  const roundNo = pvpRematchCount + 1;
+  const title = rematchTitleByRound(roundNo);
+  pvpRematchWaiting = true;
+  pvpBusy = true;
+
+  Pvp.requestRematch({
+    n: roundNo,
+    title,
+    from: pvpMySide,
+    ver: pvpVer
+  })
+    .then(() => {
+      pvpBusy = false;
+      try {
+        wx.showToast({ title: '已邀请，等待对方确认', icon: 'none' });
+      } catch (e) {}
+      schedulePaint(true);
+    })
+    .catch(() => {
+      pvpRematchWaiting = false;
+      pvpBusy = false;
+      try {
+        wx.showToast({ title: '邀请失败，请检查网络', icon: 'none' });
+      } catch (e) {}
     });
 }
 
@@ -690,7 +903,7 @@ function renderHome() {
   drawCoverText('妙子连珠', W / 2, titleY, rpx(70), COLORS.title, rpx(10), null, 'bold');
 
   const subY = titleY + rpx(70);
-  drawCoverText('黑白对弈', W / 2, subY, rpx(36), COLORS.subtitle, rpx(10), null, 'bold');
+  drawCoverText('五子棋', W / 2, subY, rpx(36), COLORS.subtitle, rpx(10), null, 'bold');
 
   const divY = subY + rpx(48);
   ctx.strokeStyle = 'rgba(93, 64, 55, 0.35)';
@@ -747,6 +960,9 @@ function openRankBoard() {
   }
 
   Rank.ensureSynced();
+  try {
+    Rank.requestCloudRestore(openDataContext);
+  } catch (e) {}
   screen = 'rank';
   const cardW = W * 0.86;
   const cardH = Math.min(H * 0.56, rpx(720));
@@ -759,11 +975,17 @@ function openRankBoard() {
       // 主域必须先设定 sharedCanvas 物理尺寸，否则开放域文字会错位/溢出
       openDataContext.canvas.width = Math.floor(cardW * DPR);
       openDataContext.canvas.height = Math.floor(cardH * DPR);
+      const summary = Rank.getSummary();
       openDataContext.postMessage({
         type: 'show',
         width: cardW,
         height: cardH,
-        dpr: DPR
+        dpr: DPR,
+        localStats: {
+          wins: summary.wins,
+          losses: summary.losses,
+          played: summary.played
+        }
       });
     }
   } catch (e) {}
@@ -773,6 +995,9 @@ function openRankBoard() {
   for (let i = 0; i < delays.length; i++) {
     const t = setTimeout(() => {
       if (screen !== 'rank' || !appActive) return;
+      try {
+        if (typeof Rank.reloadFromDisk === 'function') Rank.reloadFromDisk();
+      } catch (e) {}
       render();
     }, delays[i]);
     rankRefreshTimers.push(t);
@@ -1085,7 +1310,14 @@ function drawResultModal() {
   const by = cardY + cardH - pad - bh;
 
   if (isPvpMode()) {
-    addButton('pvpAgain', (W - bw * 2 - gap) / 2, by, bw, bh, '再开一局');
+    addButton(
+      'pvpAgain',
+      (W - bw * 2 - gap) / 2,
+      by,
+      bw,
+      bh,
+      pvpRematchWaiting ? '等待确认' : '再来一盘'
+    );
     addButton('backHome', (W - bw * 2 - gap) / 2 + bw + gap, by, bw, bh, '返回首页', 'alt');
   } else if (isWin && game.level < 2) {
     addButton('nextLevel', (W - bw * 2 - gap) / 2, by, bw, bh, '下一关');
@@ -1247,8 +1479,7 @@ function handleAction(id) {
       sharePvpNow();
       return;
     case 'pvpAgain':
-      statsRecorded = false;
-      startPvpAsHost();
+      rematchPvp();
       return;
     case 'rank':
       clearOppTimer();
@@ -1380,9 +1611,11 @@ wx.onTouchStart(onTouchStart);
 
 wx.onHide(() => {
   appActive = false;
-  // 切后台：停掉落子定时器与排行榜刷新，避免后台继续绘制/计算导致发热
   clearOppTimer();
   stopRankAnim();
+  try {
+    Rank.flush();
+  } catch (e) {}
 });
 
 wx.onShow((res) => {
@@ -1401,6 +1634,9 @@ wx.onShow((res) => {
 if (typeof wx.onUnload === 'function') {
   wx.onUnload(() => {
     appActive = false;
+    try {
+      Rank.flush();
+    } catch (e) {}
     if (bootPaintTimer != null) {
       clearTimeout(bootPaintTimer);
       bootPaintTimer = null;
@@ -1436,8 +1672,52 @@ function schedulePaint(force) {
   render();
 }
 
+// 分享缩略图：单独小图，避免超大 logo 导致部分机型朋友圈不显示图标
+const SHARE_IMAGE = 'images/share.jpg';
+let shareImageUrl = SHARE_IMAGE;
+
+function getShareImageUrl() {
+  return shareImageUrl || SHARE_IMAGE;
+}
+
+function prepareShareImage() {
+  // 将包内分享图落到本地临时路径，提升 iOS 朋友圈缩略图兼容性
+  try {
+    if (typeof wx.getFileSystemManager !== 'function') return;
+    const fsm = wx.getFileSystemManager();
+    const dest = `${wx.env.USER_DATA_PATH}/share_thumb.jpg`;
+    const copyDone = () => {
+      try {
+        fsm.accessSync(dest);
+        shareImageUrl = dest;
+      } catch (e) {}
+    };
+    try {
+      if (typeof fsm.copyFile === 'function') {
+        fsm.copyFile({
+          srcPath: SHARE_IMAGE,
+          destPath: dest,
+          success: copyDone,
+          fail: () => {
+            try {
+              fsm.copyFileSync(SHARE_IMAGE, dest);
+              copyDone();
+            } catch (e2) {}
+          }
+        });
+        return;
+      }
+      if (typeof fsm.copyFileSync === 'function') {
+        fsm.copyFileSync(SHARE_IMAGE, dest);
+        copyDone();
+      }
+    } catch (e) {}
+  } catch (e) {}
+}
+
 function setupShare() {
   // 小游戏默认关闭分享；不调用 showShareMenu / onShare* 时，菜单会显示「当前页面不可转发/分享」
+  prepareShareImage();
   try {
     if (typeof wx.showShareMenu === 'function') {
       wx.showShareMenu({
@@ -1450,8 +1730,8 @@ function setupShare() {
   const sharePayload = () => {
     if (isPvpMode() && pvpRoomId) return getPvpSharePayload();
     return {
-      title: '妙子连珠 · 黑白对弈',
-      imageUrl: 'images/logo.jpg',
+      title: '妙子连珠 · 五子棋',
+      imageUrl: getShareImageUrl(),
       query: ''
     };
   };
@@ -1465,8 +1745,8 @@ function setupShare() {
   try {
     if (typeof wx.onShareTimeline === 'function') {
       wx.onShareTimeline(() => ({
-        title: '妙子连珠 · 黑白对弈',
-        imageUrl: 'images/logo.jpg',
+        title: '妙子连珠 · 五子棋',
+        imageUrl: getShareImageUrl(),
         query: isPvpMode() ? buildPvpShareQuery() : ''
       }));
     }
@@ -1482,6 +1762,9 @@ function boot() {
   setupShare();
   try {
     Rank.ensureSynced();
+  } catch (e) {}
+  try {
+    Rank.requestCloudRestore(openDataContext);
   } catch (e) {}
 
   try {

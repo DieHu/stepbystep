@@ -1,15 +1,12 @@
 /**
- * 好友对战同步：使用微信小游戏房间服务（GameServerManager）
- * 不依赖云开发，无额外云费用。
- *
- * 说明：
- * - 开发者工具模拟器通常不可用，请用真机（开发版/体验版均可）
- * - login() 为 Promise；createRoom/joinRoom/broadcast 多为回调
+ * 好友对战：微信房间服务（GameServerManager）实时同步
+ * 分享只负责邀请进房，双方进房后广播落子。
  */
 let gsm = null;
 let accessInfo = '';
 let onStateCb = null;
 let onPeerCb = null;
+let onControlCb = null;
 let listenersBound = false;
 let lastErr = '';
 let loggedIn = false;
@@ -18,7 +15,8 @@ let onBroadcastHandler = null;
 let onRoomInfoHandler = null;
 let onLogoutHandler = null;
 
-const API_TIMEOUT = 12000;
+const API_TIMEOUT = 15000;
+const LOGIN_RETRY = 2;
 
 function encodeBoard(board) {
   let s = '';
@@ -67,10 +65,14 @@ function parseInvite(query) {
   return { accessInfo: String(ai) };
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function getGsm() {
   if (gsm) return gsm;
   if (typeof wx.getGameServerManager !== 'function') {
-    throw new Error('当前微信版本不支持房间对战，请升级微信后用真机重试');
+    throw new Error('当前微信版本不支持房间对战，请升级微信后重试');
   }
   gsm = wx.getGameServerManager();
   return gsm;
@@ -83,7 +85,7 @@ function withTimeout(promise, label) {
       if (done) return;
       done = true;
       lastErr = `${label} 超时`;
-      reject(new Error(`${label} 超时。请用真机开发版/体验版测试（模拟器不支持房间服务）。`));
+      reject(new Error(`${label} 超时，请检查网络后重试`));
     }, API_TIMEOUT);
 
     Promise.resolve(promise).then(
@@ -105,7 +107,80 @@ function withTimeout(promise, label) {
   });
 }
 
-function callCallbackApi(method, options) {
+function ensureWxLogin() {
+  return new Promise((resolve) => {
+    if (typeof wx.login !== 'function') {
+      resolve();
+      return;
+    }
+    try {
+      wx.login({
+        timeout: 8000,
+        complete() {
+          resolve();
+        }
+      });
+    } catch (e) {
+      resolve();
+    }
+  });
+}
+
+function forceLogout() {
+  return new Promise((resolve) => {
+    loggedIn = false;
+    if (!gsm || typeof gsm.logout !== 'function') {
+      resolve();
+      return;
+    }
+    try {
+      const ret = gsm.logout();
+      if (ret && typeof ret.then === 'function') {
+        ret.then(resolve, resolve);
+      }
+      setTimeout(resolve, 1200);
+    } catch (e) {
+      resolve();
+    }
+  });
+}
+
+/** 官方 login() 无参数，仅返回 Promise；勿传 success/fail，否则部分环境会挂起 */
+function loginOnce() {
+  if (loggedIn) return Promise.resolve();
+  let manager;
+  try {
+    manager = getGsm();
+  } catch (e) {
+    return Promise.reject(e);
+  }
+
+  return withTimeout(Promise.resolve(manager.login()), 'login').then(() => {
+    loggedIn = true;
+  });
+}
+
+function login() {
+  if (loggedIn) return Promise.resolve();
+  let attempt = 0;
+
+  const run = () => {
+    attempt += 1;
+    return ensureWxLogin()
+      .then(() => loginOnce())
+      .catch((err) => {
+        loggedIn = false;
+        if (attempt >= LOGIN_RETRY) return Promise.reject(err);
+        return forceLogout()
+          .then(() => delay(300 * attempt))
+          .then(run);
+      });
+  };
+
+  return run();
+}
+
+function callApi(method, options) {
   return withTimeout(
     new Promise((resolve, reject) => {
       let manager;
@@ -120,59 +195,39 @@ function callCallbackApi(method, options) {
         reject(new Error(`不支持接口 ${method}`));
         return;
       }
-      fn.call(
-        manager,
-        Object.assign({}, options || {}, {
-          success(res) {
-            resolve(res && res.data ? res.data : res);
-          },
-          fail(err) {
-            const msg = (err && (err.errMsg || err.message)) || `${method} 失败`;
-            lastErr = msg;
-            reject(new Error(msg));
-          }
-        })
-      );
+
+      let settled = false;
+      const ok = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res && res.data != null ? res.data : res);
+      };
+      const bad = (err) => {
+        if (settled) return;
+        settled = true;
+        const msg = (err && (err.errMsg || err.message)) || `${method} 失败`;
+        lastErr = msg;
+        reject(err instanceof Error ? err : new Error(msg));
+      };
+
+      try {
+        const ret = fn.call(
+          manager,
+          Object.assign({}, options || {}, {
+            success: ok,
+            fail: bad
+          })
+        );
+        // 官方多为 Promise；若同时走回调，settled 防重复
+        if (ret && typeof ret.then === 'function') {
+          ret.then(ok, bad);
+        }
+      } catch (e) {
+        bad(e);
+      }
     }),
     method
   );
-}
-
-function login() {
-  if (loggedIn) return Promise.resolve();
-  let manager;
-  try {
-    manager = getGsm();
-  } catch (e) {
-    return Promise.reject(e);
-  }
-
-  // 文档：login() 返回 Promise，无 success/fail 回调参数
-  let ret;
-  try {
-    ret = manager.login();
-  } catch (e) {
-    return Promise.reject(e);
-  }
-
-  const p =
-    ret && typeof ret.then === 'function'
-      ? ret
-      : new Promise((resolve, reject) => {
-          // 兼容旧写法
-          try {
-            manager.login({
-              success: resolve,
-              fail: reject
-            });
-          } catch (e) {
-            reject(e);
-          }
-        });
-
-  return withTimeout(p, 'login').then(() => {
-    loggedIn = true;
-  });
 }
 
 function emptyState() {
@@ -267,6 +322,11 @@ function bindListeners() {
       if (typeof onPeerCb === 'function') onPeerCb(msg.t);
       return;
     }
+    // 再来一盘：邀请 / 同意 / 拒绝
+    if (msg.t === 'rm_req' || msg.t === 'rm_ok' || msg.t === 'rm_no') {
+      if (typeof onControlCb === 'function') onControlCb(msg);
+      return;
+    }
     const state = msgToState(msg);
     if (state && typeof onStateCb === 'function') onStateCb(state);
   };
@@ -301,33 +361,32 @@ function bindListeners() {
   listenersBound = true;
 }
 
-function stopSync() {
+/** 换局软清理：保留登录态，避免反复 logout/login */
+function resetSession() {
   unbindListeners();
   onStateCb = null;
   onPeerCb = null;
+  onControlCb = null;
   accessInfo = '';
-  try {
-    if (gsm && typeof gsm.logout === 'function') {
-      const ret = gsm.logout();
-      if (ret && typeof ret.then === 'function') {
-        ret.catch(() => {});
-      }
-    }
-  } catch (e) {}
-  loggedIn = false;
+}
+
+function stopSync() {
+  resetSession();
+  forceLogout();
 }
 
 function startSync(ai, handlers) {
   accessInfo = ai;
   onStateCb = handlers && handlers.onState;
   onPeerCb = handlers && handlers.onPeer;
+  onControlCb = handlers && handlers.onControl;
   bindListeners();
 }
 
 function createRoom() {
   return login()
     .then(() =>
-      callCallbackApi('createRoom', {
+      callApi('createRoom', {
         maxMemberNum: 2,
         startPercent: 0,
         needUserInfo: false,
@@ -353,7 +412,7 @@ function createRoom() {
 function joinRoom(ai) {
   return login()
     .then(() =>
-      callCallbackApi('joinRoom', {
+      callApi('joinRoom', {
         accessInfo: ai,
         memberExtInfo: '2'
       })
@@ -378,7 +437,7 @@ function joinRoom(ai) {
 }
 
 function broadcastRaw(msg) {
-  return callCallbackApi('broadcastInRoom', { msg });
+  return callApi('broadcastInRoom', { msg });
 }
 
 function pushMove(rid, payload) {
@@ -409,12 +468,35 @@ function notifyReady(payload) {
   );
 }
 
+function requestRematch(payload) {
+  return broadcastRaw(
+    JSON.stringify({
+      t: 'rm_req',
+      n: payload.n || 1,
+      title: payload.title || '不服再战',
+      from: payload.from || 1,
+      v: payload.ver || 0
+    })
+  );
+}
+
+function respondRematch(payload) {
+  return broadcastRaw(
+    JSON.stringify({
+      t: payload.accept ? 'rm_ok' : 'rm_no',
+      n: payload.n || 1,
+      from: payload.from || 1,
+      v: payload.ver || 0
+    })
+  );
+}
+
 function getLastError() {
   return lastErr;
 }
 
 function getSetupHint() {
-  return '请用手机微信打开「开发版」或「体验版」测试；开发者工具模拟器不支持房间服务。两边需都是真机。';
+  return '请用手机微信打开，并保持网络畅通；双方均需真机。';
 }
 
 module.exports = {
@@ -427,8 +509,11 @@ module.exports = {
   joinRoom,
   pushMove,
   notifyReady,
+  requestRematch,
+  respondRematch,
   startSync,
   stopSync,
+  resetSession,
   getLastError,
   getSetupHint
 };

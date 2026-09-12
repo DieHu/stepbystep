@@ -4,18 +4,19 @@
  */
 const sharedCanvas = wx.getSharedCanvas();
 const ctx = sharedCanvas.getContext('2d');
-const KEYS = ['score', 'wins', 'played', 'winRate'];
+const KEYS = ['score', 'wins', 'losses', 'played', 'winRate'];
+const STATS_FILE = 'miaozilianzhu_stats_v1.json';
 
 let viewW = 300;
 let viewH = 400;
 let dpr = 2;
+let lastLocalStats = null;
 
 function resize(width, height, pixelRatio) {
   viewW = Math.max(160, Math.floor(Number(width) || viewW));
   viewH = Math.max(160, Math.floor(Number(height) || viewH));
   dpr = Math.max(1, Number(pixelRatio) || dpr || 2);
 
-  // 若主域已设置过物理像素尺寸，保持一致；否则自行设置
   const pw = Math.floor(viewW * dpr);
   const ph = Math.floor(viewH * dpr);
   if (sharedCanvas.width !== pw) sharedCanvas.width = pw;
@@ -121,6 +122,40 @@ function readKV(kvList, key) {
     if (kvList[i].key === key) return kvList[i].value;
   }
   return '';
+}
+
+function normalizeStats(obj) {
+  const wins = Math.max(0, parseInt(obj && obj.wins, 10) || 0);
+  const losses = Math.max(0, parseInt(obj && obj.losses, 10) || 0);
+  let played = Math.max(0, parseInt(obj && obj.played, 10) || 0);
+  if (played < wins + losses) played = wins + losses;
+  return { wins, losses, played };
+}
+
+function pickBetter(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  if (b.played !== a.played) return b.played > a.played ? b : a;
+  if (b.wins !== a.wins) return b.wins > a.wins ? b : a;
+  return a;
+}
+
+function statsFromKV(kv) {
+  const wins = parseInt(readKV(kv, 'wins'), 10) || 0;
+  const played = parseInt(readKV(kv, 'played'), 10) || 0;
+  let losses = parseInt(readKV(kv, 'losses'), 10) || 0;
+  if (!losses && played >= wins) losses = played - wins;
+  if (wins <= 0 && played <= 0) return null;
+  return normalizeStats({ wins, losses, played });
+}
+
+function writeStatsFile(stats) {
+  if (!stats) return;
+  try {
+    if (!wx.env || !wx.env.USER_DATA_PATH || typeof wx.getFileSystemManager !== 'function') return;
+    const path = wx.env.USER_DATA_PATH + '/' + STATS_FILE;
+    wx.getFileSystemManager().writeFileSync(path, JSON.stringify(normalizeStats(stats)), 'utf8');
+  } catch (e) {}
 }
 
 function parseFriend(item) {
@@ -233,8 +268,27 @@ function drawRankList(list) {
   ctx.restore();
 }
 
+function persistBestStats(cloudStats) {
+  const best = pickBetter(lastLocalStats, cloudStats);
+  if (best && (best.played > 0 || best.wins > 0)) {
+    writeStatsFile(best);
+  }
+}
+
+function restoreSelfStats() {
+  if (typeof wx.getUserCloudStorage !== 'function') return;
+  wx.getUserCloudStorage({
+    keyList: KEYS,
+    success(res) {
+      const stats = statsFromKV((res && res.KVDataList) || []);
+      persistBestStats(stats);
+    }
+  });
+}
+
 function loadRank() {
   drawMessage('加载中', '正在读取同玩好友战绩');
+  restoreSelfStats();
   if (typeof wx.getFriendCloudStorage !== 'function') {
     drawMessage('暂无法读取排行榜', '请升级微信后在真机重试');
     return;
@@ -265,9 +319,14 @@ function loadRank() {
 
 wx.onMessage((msg) => {
   if (!msg || !msg.type) return;
+  if (msg.localStats) {
+    lastLocalStats = normalizeStats(msg.localStats);
+  }
   if (msg.type === 'show' || msg.type === 'refresh') {
     resize(msg.width, msg.height, msg.dpr);
     loadRank();
+  } else if (msg.type === 'restoreStats') {
+    restoreSelfStats();
   } else if (msg.type === 'hide') {
     clear();
   }

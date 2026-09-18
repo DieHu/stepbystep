@@ -1,6 +1,7 @@
 const GameEngine = require('./engine.js');
 const Pvp = require('./pvp.js');
 const Rank = require('./rank.js');
+const Version = require('./version.js');
 
 const canvas = wx.createCanvas();
 const ctx = canvas.getContext('2d');
@@ -43,6 +44,7 @@ const COLORS = {
 };
 
 const UI_FONT = 'sans-serif';
+const MAX_LEVEL = GameEngine.MAX_LEVEL || 10;
 
 const WIN_TITLES = ['你赢了！', '胜利！', '过关！'];
 const WIN_SUBS = ['连珠成功，干得漂亮', '这一局下得很稳', '继续挑战下一关吧'];
@@ -74,6 +76,9 @@ let pvpBusy = false;
 let pvpRematchCount = 0; // 本房间已完成的「再来一盘」次数
 let pvpRematchWaiting = false; // 我方已发出邀请，等待对方确认
 let pvpRematchBusy = false; // 正在处理确认弹窗，防重复
+let pvpPausedByMe = false; // 我方切后台导致暂停
+let pvpPeerAway = false; // 对方暂离
+let pvpResumeBusy = false; // 回前台重连中
 let statsRecorded = false;
 let rankAnim = null;
 let rankRefreshTimers = [];
@@ -81,6 +86,10 @@ let rankCard = null;
 let openDataContext = null;
 let fontsWarmed = false;
 let bootPaintTimer = null;
+let whatsNewOpen = false;
+let whatsNewPayload = null;
+let whatsNewEmailHit = null;
+let settingsView = 'menu';
 
 try {
   if (typeof wx.getOpenDataContext === 'function') {
@@ -122,7 +131,7 @@ function warmupFonts() {
     ctx.font = `bold ${crispFontSize(rpx(36))}px ${coverFont}`;
     ctx.fillText('五子棋', -9999, -9999);
     ctx.font = `bold ${crispFontSize(34)}px ${UI_FONT}`;
-    ctx.fillText('开始对弈好友对战排行榜规则说明返回首页', -9999, -9999);
+    ctx.fillText('开始对弈好友对战排行榜设置规则说明版本信息联系我们返回首页', -9999, -9999);
     ctx.globalAlpha = 1;
     ctx.restore();
     fontsWarmed = true;
@@ -180,6 +189,9 @@ function killGameSession(keepHomeBg) {
   pvpRematchCount = 0;
   pvpRematchWaiting = false;
   pvpRematchBusy = false;
+  pvpPausedByMe = false;
+  pvpPeerAway = false;
+  pvpResumeBusy = false;
   game.reset();
   releaseBoardCaches();
   if (!keepHomeBg) {
@@ -230,10 +242,17 @@ function clearPvpSession() {
   pvpRematchCount = 0;
   pvpRematchWaiting = false;
   pvpRematchBusy = false;
+  pvpPausedByMe = false;
+  pvpPeerAway = false;
+  pvpResumeBusy = false;
 }
 
 function isPvpMode() {
   return !!game.pvp;
+}
+
+function isPvpPaused() {
+  return !!(pvpPausedByMe || pvpPeerAway);
 }
 
 function buildPvpShareQuery() {
@@ -329,7 +348,7 @@ function bindPvpRoom(ai) {
   Pvp.startSync(ai, {
     onState: (state) => applyRemotePvpState(state),
     onPeer: () => onPvpPeerEvent(),
-    onControl: (msg) => onPvpRematchControl(msg)
+    onControl: (msg) => onPvpControl(msg)
   });
 }
 
@@ -449,7 +468,16 @@ function tryConsumePvpQuery(query) {
 }
 
 function submitPvpMove(i, j) {
-  if (pvpBusy || pvpWaiting || !pvpRoomId) return;
+  if (pvpBusy || pvpWaiting || !pvpRoomId || pvpResumeBusy) return;
+  if (isPvpPaused()) {
+    try {
+      wx.showToast({
+        title: pvpPeerAway ? '对方暂离，对局已暂停' : '对局已暂停',
+        icon: 'none'
+      });
+    } catch (e) {}
+    return;
+  }
   if (game.currentPlayer !== pvpMySide) {
     try {
       wx.showToast({ title: '请等待对方落子', icon: 'none' });
@@ -506,6 +534,9 @@ function leavePvpToHome(toastText) {
   pvpRematchWaiting = false;
   pvpRematchBusy = false;
   pvpBusy = false;
+  pvpPausedByMe = false;
+  pvpPeerAway = false;
+  pvpResumeBusy = false;
   try {
     if (typeof Pvp.resetSession === 'function') Pvp.resetSession();
     else Pvp.stopSync();
@@ -527,6 +558,12 @@ function leavePvpToHome(toastText) {
       wx.showToast({ title: toastText, icon: 'none' });
     } catch (e) {}
   }
+  // 若因邀请进房跳过了版本说明，回到首页时补弹一次
+  setTimeout(() => {
+    try {
+      openWhatsNewIfNeeded();
+    } catch (e) {}
+  }, 360);
 }
 
 function beginRematchGame(roundNo, shouldPush) {
@@ -534,6 +571,9 @@ function beginRematchGame(roundNo, shouldPush) {
   pvpRematchBusy = false;
   pvpBusy = false;
   pvpWaiting = false;
+  pvpPausedByMe = false;
+  pvpPeerAway = false;
+  pvpResumeBusy = false;
   pvpRematchCount = Math.max(pvpRematchCount, roundNo || pvpRematchCount + 1);
   pvpVer += 1;
   statsRecorded = false;
@@ -558,6 +598,32 @@ function beginRematchGame(roundNo, shouldPush) {
   try {
     wx.showToast({ title: '再来一盘，开始对弈', icon: 'none' });
   } catch (e) {}
+}
+
+function onPvpControl(msg) {
+  if (!msg || !pvpRoomId) return;
+  const from = Number(msg.from) === 2 ? 2 : 1;
+  if (from === pvpMySide) return; // 忽略自己发出的广播回环
+
+  if (msg.t === 'pause') {
+    pvpPeerAway = true;
+    schedulePaint(true);
+    try {
+      wx.showToast({ title: '对方暂时离开，对局已暂停', icon: 'none' });
+    } catch (e) {}
+    return;
+  }
+
+  if (msg.t === 'resume') {
+    pvpPeerAway = false;
+    schedulePaint(true);
+    try {
+      wx.showToast({ title: '对方已回来，继续对战', icon: 'none' });
+    } catch (e) {}
+    return;
+  }
+
+  onPvpRematchControl(msg);
 }
 
 function onPvpRematchControl(msg) {
@@ -624,10 +690,80 @@ function onPvpRematchControl(msg) {
   }
 }
 
+function pausePvpForBackground() {
+  if (!isPvpMode() || !pvpRoomId) return;
+  if (pvpWaiting || game.gameOver) return;
+  if (pvpPausedByMe) return;
+  pvpPausedByMe = true;
+  try {
+    Pvp.notifyPause({ from: pvpMySide, ver: pvpVer }).catch(() => {});
+  } catch (e) {}
+}
+
+function resumePvpAfterForeground() {
+  if (!isPvpMode() || !pvpRoomId) {
+    schedulePaint(true);
+    return;
+  }
+  if (pvpResumeBusy) {
+    schedulePaint(true);
+    return;
+  }
+  pvpResumeBusy = true;
+  const needAnnounce = pvpPausedByMe || pvpPeerAway;
+
+  Pvp.ensureInRoom(pvpRoomId, pvpMySide)
+    .then(() => {
+      bindPvpRoom(pvpRoomId);
+      pvpPausedByMe = false;
+      // 推送当前盘面，避免暂离期间状态不一致
+      if (!pvpWaiting) {
+        pvpVer += 1;
+        return Pvp.pushMove(pvpRoomId, {
+          boardStr: Pvp.encodeBoard(game.board),
+          currentPlayer: game.currentPlayer,
+          ver: pvpVer,
+          gameOver: game.gameOver,
+          winner: game.winner,
+          lastMove: game.oppLastMove
+        }).catch(() => null);
+      }
+      return null;
+    })
+    .then(() => {
+      if (needAnnounce && !game.gameOver) {
+        return Pvp.notifyResume({ from: pvpMySide, ver: pvpVer }).catch(() => null);
+      }
+      return null;
+    })
+    .then(() => {
+      pvpResumeBusy = false;
+      schedulePaint(true);
+      if (needAnnounce && !game.gameOver) {
+        try {
+          wx.showToast({ title: '已回到对局，继续对战', icon: 'none' });
+        } catch (e) {}
+      }
+    })
+    .catch(() => {
+      pvpResumeBusy = false;
+      schedulePaint(true);
+      try {
+        wx.showToast({ title: '重连失败，请检查网络后重进', icon: 'none' });
+      } catch (e) {}
+    });
+}
+
 function rematchPvp() {
-  if (!pvpRoomId || pvpBusy || pvpWaiting) {
+  if (!pvpRoomId || pvpBusy || pvpWaiting || pvpResumeBusy) {
     try {
       wx.showToast({ title: '请先邀请好友加入', icon: 'none' });
+    } catch (e) {}
+    return;
+  }
+  if (isPvpPaused()) {
+    try {
+      wx.showToast({ title: '对局暂停中，请稍后再试', icon: 'none' });
     } catch (e) {}
     return;
   }
@@ -714,6 +850,7 @@ function roundRect(x, y, w, h, r) {
 }
 
 function drawButton(btn) {
+  if (btn.style === 'hit') return;
   const fill = btn.style === 'alt' ? COLORS.btnAlt : COLORS.btn;
   roundRect(btn.x, btn.y, btn.w, btn.h, btn.h / 2);
   ctx.fillStyle = fill;
@@ -936,7 +1073,7 @@ function renderHome() {
   addButton('start', left, btnTop, bw, bh, '开始对弈');
   addButton('pvp', left, btnTop + bh + gap, bw, bh, '好友对战', 'alt');
   addButton('rank', left, btnTop + (bh + gap) * 2, bw, bh, '排行榜', 'alt');
-  addButton('rules', left, btnTop + (bh + gap) * 3, bw, bh, '规则说明', 'alt');
+  addButton('settings', left, btnTop + (bh + gap) * 3, bw, bh, '设置', 'alt');
 }
 
 function openRankBoard() {
@@ -1052,8 +1189,8 @@ function renderRank() {
   addButton('backHome', (W - bw) / 2, Math.min(H - rpx(120), card.y + card.h + rpx(70)), bw, bh, '返回首页');
 }
 
-function renderRules() {
-  drawCoverText('妙子连珠 · 规则', W / 2, SAFE_TOP + rpx(70), rpx(44), COLORS.title, rpx(10), null, 'bold');
+function renderRulesBody() {
+  drawCoverText('规则说明', W / 2, SAFE_TOP + rpx(70), rpx(44), COLORS.title, rpx(8), null, 'bold');
 
   const cardW = W * 0.82;
   const cardH = H * 0.38;
@@ -1079,7 +1216,254 @@ function renderRules() {
 
   const bw = rpx(320);
   const bh = rpx(84);
-  addButton('backHome', (W - bw) / 2, H * 0.78, bw, bh, '返回首页');
+  addButton('backSettings', (W - bw) / 2, H * 0.78, bw, bh, '返回设置');
+}
+
+function renderVersionInfo() {
+  const payload = Version.getWhatsNewPayload();
+  drawCoverText('版本信息', W / 2, SAFE_TOP + rpx(72), rpx(52), COLORS.title, rpx(8), null, 'bold');
+  drawText(payload.subtitle, W / 2, SAFE_TOP + rpx(132), rpx(24), '#8D6E63', 'center', UI_FONT, '500');
+
+  const cardX = W * 0.08;
+  const cardW = W * 0.84;
+  const padX = rpx(40);
+  const padY = rpx(36);
+  const bodySize = rpx(30);
+  const bodyLh = rpx(50);
+  const font = `500 ${crispFontSize(bodySize)}px ${UI_FONT}`;
+  const textW = cardW - padX * 2;
+  const blocks = [];
+  let notesH = 0;
+  for (let n = 0; n < payload.notes.length; n++) {
+    const lines = wrapLines(payload.notes[n], textW, font);
+    blocks.push(lines);
+    notesH += lines.length * bodyLh;
+    if (n < payload.notes.length - 1) notesH += rpx(56);
+  }
+  const cardH = padY * 2 + notesH;
+  const cardY = SAFE_TOP + rpx(176);
+  roundRect(cardX, cardY, cardW, cardH, 20);
+  ctx.fillStyle = COLORS.card;
+  ctx.fill();
+  ctx.strokeStyle = COLORS.cardBorder;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  let y = cardY + padY + bodySize * 0.55;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = font;
+  ctx.fillStyle = COLORS.btn;
+  for (let n = 0; n < blocks.length; n++) {
+    const lines = blocks[n];
+    for (let li = 0; li < lines.length; li++) {
+      ctx.fillText(lines[li], cardX + padX, y);
+      y += bodyLh;
+    }
+    if (n < blocks.length - 1) {
+      const lineY = y + rpx(8);
+      ctx.strokeStyle = 'rgba(215, 196, 163, 0.95)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cardX + padX, lineY);
+      ctx.lineTo(cardX + cardW - padX, lineY);
+      ctx.stroke();
+      y = lineY + rpx(36);
+      ctx.font = font;
+      ctx.fillStyle = COLORS.btn;
+    }
+  }
+
+  const bw = rpx(240);
+  const bh = rpx(72);
+  addButton('backSettings', (W - bw) / 2, cardY + cardH + rpx(48), bw, bh, '返回设置', 'alt');
+}
+
+function splitThankYou(before) {
+  const text = String(before || '');
+  const i = text.indexOf('。');
+  if (i < 0) return { lead: text, rest: '' };
+  return { lead: text.slice(0, i + 1), rest: text.slice(i + 1) };
+}
+
+function thankYouFont(size) {
+  return `bold ${crispFontSize(size)}px ${UI_FONT}`;
+}
+
+function thankYouLines(text, maxW, size) {
+  return wrapLines(String(text || ''), maxW, thankYouFont(size));
+}
+
+/** 仅加粗、用更深的墨色，不加底框。firstMidY 为第一行中线，返回占用高度。 */
+function drawThankYouLines(centerX, firstMidY, text, maxW, size, lh) {
+  const lines = thankYouLines(text, maxW, size);
+  if (!lines.length) return 0;
+  ctx.font = thankYouFont(size);
+  ctx.fillStyle = COLORS.btn;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], centerX, firstMidY + i * lh);
+  }
+  return lines.length * lh;
+}
+
+function renderContact() {
+  const payload = Version.getWhatsNewPayload();
+  drawCoverText('联系我们', W / 2, SAFE_TOP + rpx(72), rpx(52), COLORS.title, rpx(8), null, 'bold');
+
+  const after = payload.footerAfter || '';
+  const email = payload.email || Version.CONTACT_EMAIL;
+  const hint = payload.emailHint || '';
+  const thank = splitThankYou(payload.footerBefore || '');
+  const lead = thank.lead;
+  const invite = thank.rest;
+  const tail = after.replace(/^，/, '');
+
+  const cardX = W * 0.08;
+  const cardW = W * 0.84;
+  const bodySize = rpx(30);
+  const bodyLh = rpx(52);
+  const font = `500 ${crispFontSize(bodySize)}px ${UI_FONT}`;
+  const textW = cardW - rpx(72);
+  const leadSize = rpx(32);
+  const leadLh = rpx(56);
+  const leadLines = lead ? thankYouLines(lead, textW, leadSize) : [];
+  const inviteLines = invite ? wrapLines(invite, textW, font) : [];
+  const tailLines = wrapLines(tail, textW, font);
+  const blockGap = rpx(36);
+  const leadBlockH = leadLines.length * leadLh;
+  const textH = leadBlockH + (inviteLines.length + 1 + tailLines.length) * bodyLh + blockGap * 2;
+  const cardH = textH + rpx(80);
+  const cardY = SAFE_TOP + rpx(168);
+
+  roundRect(cardX, cardY, cardW, cardH, 20);
+  ctx.fillStyle = COLORS.card;
+  ctx.fill();
+  ctx.strokeStyle = COLORS.cardBorder;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  let y = cardY + rpx(48) + leadLh * 0.5;
+  if (leadLines.length) {
+    drawThankYouLines(W / 2, y, lead, textW, leadSize, leadLh);
+    y += leadLines.length * leadLh + blockGap - leadLh * 0.5;
+  } else {
+    y = cardY + rpx(48);
+  }
+  ctx.font = font;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < inviteLines.length; i++) {
+    ctx.fillStyle = COLORS.btn;
+    ctx.font = font;
+    ctx.fillText(inviteLines[i], W / 2, y);
+    y += bodyLh;
+  }
+
+  ctx.font = font;
+  const emailW = ctx.measureText(email).width;
+  const hintW = hint ? ctx.measureText(hint).width : 0;
+  const linkGap = rpx(10);
+  const linkW = emailW + (hint ? linkGap + hintW : 0);
+  let linkX = (W - linkW) / 2;
+  ctx.fillStyle = '#2E7D32';
+  ctx.textAlign = 'left';
+  ctx.fillText(email, linkX, y);
+  ctx.strokeStyle = '#2E7D32';
+  ctx.lineWidth = Math.max(1, rpx(1.2));
+  const underlineY = y + bodyLh * 0.28;
+  ctx.beginPath();
+  ctx.moveTo(linkX, underlineY);
+  ctx.lineTo(linkX + emailW, underlineY);
+  ctx.stroke();
+  const pad = rpx(6);
+  whatsNewEmailHit = {
+    x: linkX - pad,
+    y: y - bodyLh * 0.5,
+    w: emailW + pad * 2,
+    h: bodyLh
+  };
+  if (hint) {
+    ctx.fillStyle = '#8D6E63';
+    ctx.fillText(hint, linkX + emailW + linkGap, y);
+  }
+  y += bodyLh + blockGap;
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = COLORS.btn;
+  ctx.font = font;
+  for (let i = 0; i < tailLines.length; i++) {
+    ctx.fillText(tailLines[i], W / 2, y);
+    y += bodyLh;
+  }
+
+  const bw = rpx(240);
+  const bh = rpx(72);
+  addButton('backSettings', (W - bw) / 2, cardY + cardH + rpx(48), bw, bh, '返回设置', 'alt');
+}
+
+function renderSettings() {
+  if (settingsView === 'rules') {
+    renderRulesBody();
+    return;
+  }
+  if (settingsView === 'version') {
+    renderVersionInfo();
+    return;
+  }
+  if (settingsView === 'contact') {
+    renderContact();
+    return;
+  }
+
+  drawCoverText('设置', W / 2, SAFE_TOP + rpx(78), rpx(64), COLORS.title, rpx(14), null, 'bold');
+
+  const items = [
+    { id: 'setRules', label: '规则说明', hint: '黑白对弈' },
+    { id: 'setVersion', label: '版本信息', hint: 'V ' + Version.APP_VERSION },
+    { id: 'setContact', label: '联系我们', hint: '意见建议' }
+  ];
+  const cardW = Math.min(W * 0.86, rpx(640));
+  const rowH = rpx(116);
+  const cardH = rowH * items.length;
+  const cardX = (W - cardW) / 2;
+  const cardY = SAFE_TOP + rpx(176);
+
+  roundRect(cardX, cardY, cardW, cardH, 20);
+  ctx.fillStyle = COLORS.card;
+  ctx.fill();
+  ctx.strokeStyle = COLORS.cardBorder;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const labelSize = rpx(34);
+  const hintSize = rpx(24);
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const rowY = cardY + i * rowH;
+    if (i > 0) {
+      ctx.strokeStyle = 'rgba(215, 196, 163, 0.9)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cardX + rpx(28), rowY);
+      ctx.lineTo(cardX + cardW - rpx(28), rowY);
+      ctx.stroke();
+    }
+    const midY = rowY + rowH / 2;
+    drawText(item.label, cardX + rpx(36), midY, labelSize, COLORS.btn, 'left', UI_FONT, 'bold');
+    drawText(item.hint, cardX + cardW - rpx(52), midY, hintSize, '#8D6E63', 'right', UI_FONT, '500');
+    ctx.fillStyle = '#8D6E63';
+    ctx.font = `${crispFontSize(rpx(28))}px ${UI_FONT}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('›', cardX + cardW - rpx(24), midY);
+    addButton(item.id, cardX, rowY, cardW, rowH, '', 'hit');
+  }
+
+  const bw = rpx(240);
+  const bh = rpx(72);
+  addButton('backHome', (W - bw) / 2, cardY + cardH + rpx(40), bw, bh, '返回首页', 'alt');
 }
 
 function getBoardLayout() {
@@ -1246,6 +1630,12 @@ function drawStatusBar() {
     } else if (game.gameOver) {
       status = game.winner === pvpMySide ? '你赢了' : '你输了';
       sub = sideText;
+    } else if (pvpPeerAway) {
+      status = '对方暂时离开';
+      sub = `${sideText} · 对局已暂停`;
+    } else if (pvpPausedByMe || pvpResumeBusy) {
+      status = pvpResumeBusy ? '正在恢复对局…' : '对局已暂停';
+      sub = `${sideText} · 回来后自动继续`;
     } else if (game.currentPlayer === pvpMySide) {
       status = '轮到你落子';
       sub = sideText;
@@ -1319,7 +1709,7 @@ function drawResultModal() {
       pvpRematchWaiting ? '等待确认' : '再来一盘'
     );
     addButton('backHome', (W - bw * 2 - gap) / 2 + bw + gap, by, bw, bh, '返回首页', 'alt');
-  } else if (isWin && game.level < 2) {
+  } else if (isWin && game.level < MAX_LEVEL) {
     addButton('nextLevel', (W - bw * 2 - gap) / 2, by, bw, bh, '下一关');
     addButton('restart', (W - bw * 2 - gap) / 2 + bw + gap, by, bw, bh, '再来一局', 'alt');
   } else {
@@ -1337,8 +1727,16 @@ function renderGame() {
     roundRect(layout.x - 6, layout.y - 6, layout.size + 12, layout.size + 12, 12);
     ctx.fill();
 
-    const panelW = Math.min(W * 0.78, layout.size * 0.86);
-    const panelH = rpx(300);
+    const cols = 2;
+    const rows = Math.ceil(MAX_LEVEL / cols);
+    const bw = rpx(200);
+    const bh = rpx(56);
+    const gapX = rpx(20);
+    const gapY = rpx(14);
+    const gridW = bw * cols + gapX * (cols - 1);
+    const gridH = bh * rows + gapY * (rows - 1);
+    const panelW = Math.min(W * 0.86, Math.max(layout.size * 0.9, gridW + rpx(48)));
+    const panelH = Math.min(layout.size * 0.92, rpx(72) + gridH + rpx(40));
     const panelX = (W - panelW) / 2;
     const panelY = layout.y + (layout.size - panelH) / 2;
     roundRect(panelX, panelY, panelW, panelH, 20);
@@ -1347,12 +1745,19 @@ function renderGame() {
     ctx.strokeStyle = COLORS.cardBorder;
     ctx.lineWidth = 1.5;
     ctx.stroke();
+    drawText('请选择关卡', W / 2, panelY + rpx(48), rpx(32), COLORS.title, 'center', UI_FONT, 'bold');
 
-    drawText('请选择关卡', W / 2, panelY + rpx(64), rpx(34), COLORS.title, 'center', UI_FONT, 'bold');
-    const bw = rpx(260);
-    const bh = rpx(72);
-    addButton('level1', (W - bw) / 2, panelY + rpx(110), bw, bh, '第 1 关');
-    addButton('level2', (W - bw) / 2, panelY + rpx(198), bw, bh, '第 2 关', 'alt');
+    const startX = (W - gridW) / 2;
+    const startY = panelY + rpx(72);
+    for (let n = 1; n <= MAX_LEVEL; n++) {
+      const idx = n - 1;
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const bx = startX + col * (bw + gapX);
+      const by = startY + row * (bh + gapY);
+      const style = n % 2 === 0 ? 'alt' : undefined;
+      addButton(`level${n}`, bx, by, bw, bh, `第 ${n} 关`, style);
+    }
 
     const backW = rpx(240);
     addButton('backHome', (W - backW) / 2, layout.btnY, backW, layout.btnH, '返回首页', 'alt');
@@ -1384,6 +1789,429 @@ function renderGame() {
   }
 }
 
+function wrapLines(text, maxWidth, fontSpec) {
+  const raw = String(text || '');
+  if (!raw) return [];
+  ctx.font = fontSpec;
+  const lines = [];
+  let line = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\n') {
+      lines.push(line);
+      line = '';
+      continue;
+    }
+    const trial = line + ch;
+    if (line && ctx.measureText(trial).width > maxWidth) {
+      lines.push(line);
+      line = ch;
+    } else {
+      line = trial;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function openWhatsNewIfNeeded() {
+  if (whatsNewOpen) return;
+  if (!Version.shouldShowWhatsNew()) return;
+  if (isPvpMode() && pvpRoomId) return;
+  if (screen !== 'home') return;
+  whatsNewPayload = Version.getWhatsNewPayload();
+  whatsNewOpen = true;
+  schedulePaint(true);
+}
+
+function closeWhatsNew() {
+  whatsNewOpen = false;
+  whatsNewPayload = null;
+  whatsNewEmailHit = null;
+  try {
+    Version.markVersionSeen();
+  } catch (e) {}
+  schedulePaint(true);
+}
+
+let privacyQueue = [];
+let privacyDialogOn = false;
+let pendingPrivacyId = null;
+let clipToken = 0;
+
+function flushPrivacy(eventName) {
+  const list = privacyQueue.slice();
+  privacyQueue = [];
+  privacyDialogOn = false;
+  for (let i = 0; i < list.length; i++) {
+    try { list[i]({ event: eventName }); } catch (e) {}
+  }
+}
+
+function showPrivacyDialog() {
+  privacyDialogOn = true;
+  schedulePaint(true);
+}
+
+function drawPrivacyOverlay() {
+  const title = '用户隐私保护提示';
+  const body = '为方便你复制联系邮箱，需要使用剪切板。请阅读并同意《用户隐私保护指引》后继续。拒绝不影响正常游玩。';
+  const link = '查看《用户隐私保护指引》';
+
+  const padX = rpx(36);
+  const cardW = Math.min(W * 0.88, rpx(640));
+  const innerW = cardW - padX * 2;
+  const bodySize = rpx(28);
+  const bodyLh = rpx(46);
+  const bodyFont = `500 ${crispFontSize(bodySize)}px ${UI_FONT}`;
+  const lines = wrapLines(body, innerW, bodyFont);
+  const btnH = rpx(68);
+  const btnGap = rpx(20);
+  const headerH = rpx(108);
+  const linkH = rpx(56);
+  const padBottom = rpx(28);
+  const cardH = headerH + lines.length * bodyLh + rpx(16) + linkH + rpx(20) + btnH + padBottom;
+  const cardX = (W - cardW) / 2;
+  const cardY = Math.max(SAFE_TOP + rpx(16), (H - cardH) / 2);
+
+  ctx.fillStyle = 'rgba(42, 26, 20, 0.42)';
+  ctx.fillRect(0, 0, W, H);
+
+  roundRect(cardX, cardY, cardW, cardH, 22);
+  ctx.fillStyle = COLORS.card;
+  ctx.fill();
+  ctx.strokeStyle = COLORS.cardBorder;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  drawCoverText(title, W / 2, cardY + rpx(48), rpx(36), COLORS.title, rpx(4), null, 'bold');
+
+  const divY = cardY + headerH - rpx(16);
+  ctx.strokeStyle = 'rgba(93, 64, 55, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cardX + padX, divY);
+  ctx.lineTo(W / 2 - rpx(28), divY);
+  ctx.moveTo(W / 2 + rpx(28), divY);
+  ctx.lineTo(cardX + cardW - padX, divY);
+  ctx.stroke();
+  drawStone(W / 2 - rpx(10), divY, rpx(6), 1);
+  drawStone(W / 2 + rpx(10), divY, rpx(6), 2);
+
+  let y = divY + rpx(36);
+  ctx.font = bodyFont;
+  ctx.fillStyle = COLORS.btn;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], cardX + padX, y);
+    y += bodyLh;
+  }
+
+  y += rpx(8);
+  ctx.font = `500 ${crispFontSize(rpx(26))}px ${UI_FONT}`;
+  const linkW = ctx.measureText(link).width;
+  const linkX = (W - linkW) / 2;
+  ctx.fillStyle = COLORS.btn;
+  ctx.textAlign = 'left';
+  ctx.fillText(link, linkX, y);
+  ctx.strokeStyle = COLORS.btn;
+  ctx.lineWidth = Math.max(1, rpx(1.2));
+  ctx.beginPath();
+  ctx.moveTo(linkX, y + rpx(14));
+  ctx.lineTo(linkX + linkW, y + rpx(14));
+  ctx.stroke();
+  addButton('privacyContract', linkX - rpx(8), y - rpx(22), linkW + rpx(16), rpx(44), '', 'hit');
+
+  const bw = (innerW - btnGap) / 2;
+  const by = cardY + cardH - padBottom - btnH;
+  const left = cardX + padX;
+  addButton('privacyDeny', left, by, bw, btnH, '拒绝', 'alt');
+  addButton('privacyAgree', left + bw + btnGap, by, bw, btnH, '同意');
+}
+
+function setupPrivacy() {
+  if (typeof wx.onNeedPrivacyAuthorization !== 'function') return;
+  wx.onNeedPrivacyAuthorization((resolve) => {
+    privacyQueue.push(resolve);
+    try { resolve({ event: 'exposureAuthorization' }); } catch (e) {}
+    if (!privacyDialogOn) showPrivacyDialog();
+  });
+}
+
+function copyContactEmail() {
+  const email = (whatsNewPayload && whatsNewPayload.email) || Version.CONTACT_EMAIL;
+  const token = ++clipToken;
+  const toast = (title) => {
+    try { wx.showToast({ title: title, icon: 'none', duration: 2500 }); } catch (e) {}
+  };
+  if (typeof wx.setClipboardData !== 'function') {
+    toast('当前环境不支持复制');
+    return;
+  }
+  wx.setClipboardData({
+    data: String(email),
+    success() {
+      if (token !== clipToken) return;
+      toast('邮箱已复制');
+    },
+    fail(err) {
+      if (token !== clipToken) return;
+      const msg = (err && (err.errMsg || err.message)) || '';
+      const errno = err && err.errno;
+      if (errno === 112 || /not declared/i.test(msg)) {
+        toast('声明未生效');
+        return;
+      }
+      toast('复制失败，请重试');
+    }
+  });
+}
+
+function hitWhatsNewEmail(x, y) {
+  const h = whatsNewEmailHit;
+  if (!h) return false;
+  return x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h;
+}
+
+/**
+ * 页脚按「前文 + 邮箱 + 后文」排版，邮箱高亮并记录点击区域。
+ * 返回占用高度（首行中线到末行中线 + 半行）。
+ */
+function drawFooterWithEmail(startX, startY, maxX, font, lh, before, email, hint, after) {
+  ctx.font = font;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  const emailW = ctx.measureText(email).width;
+  const hintW = ctx.measureText(hint || '').width;
+  const pad = rpx(4);
+  let x = startX;
+  let y = startY;
+  whatsNewEmailHit = null;
+
+  function advance(w) {
+    if (x > startX && x + w > maxX) {
+      x = startX;
+      y += lh;
+    }
+  }
+
+  function drawRun(text, color) {
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      const w = ctx.measureText(ch).width;
+      advance(w);
+      ctx.fillStyle = color;
+      ctx.fillText(ch, x, y);
+      x += w;
+    }
+  }
+
+  drawRun(before, COLORS.title);
+  // 仅邮箱高亮可点；「（点击复制）」为普通说明文字
+  advance(emailW + hintW + pad * 2);
+  const emailX = x;
+  const emailY = y;
+  ctx.fillStyle = '#2E7D32';
+  ctx.fillText(email, x, y);
+  ctx.strokeStyle = '#2E7D32';
+  ctx.lineWidth = Math.max(1, rpx(1.2));
+  const underlineY = y + lh * 0.32;
+  ctx.beginPath();
+  ctx.moveTo(emailX, underlineY);
+  ctx.lineTo(emailX + emailW, underlineY);
+  ctx.stroke();
+  whatsNewEmailHit = {
+    x: emailX - pad,
+    y: emailY - lh * 0.55,
+    w: emailW + pad * 2,
+    h: lh * 1.15
+  };
+  x += emailW;
+  if (hint) {
+    ctx.fillStyle = COLORS.title;
+    ctx.fillText(hint, x, y);
+    x += hintW;
+  }
+  drawRun(after, COLORS.title);
+  return y - startY + lh;
+}
+
+function drawWhatsNewOverlay() {
+  const payload = whatsNewPayload || Version.getWhatsNewPayload();
+  const padX = rpx(34);
+  const padTop = rpx(28);
+  const padBottom = rpx(22);
+  const btnH = rpx(64);
+  const btnGap = rpx(16);
+  const headerH = rpx(92);
+  const cardW = Math.min(W * 0.9, rpx(620));
+  const innerW = cardW - padX * 2;
+  const textW = innerW - rpx(28);
+  const maxCardH = H - SAFE_TOP - rpx(32);
+
+  // 先按「理想高度」估卡片，再对中间区域自动缩小字号，保证不遮挡
+  let bodySize = rpx(30);
+  let bodyLh = rpx(46);
+  let blockGap = rpx(14);
+  let midGap = rpx(18);
+
+  const measure = (size, lh, gap) => {
+    const font = `500 ${crispFontSize(size)}px ${UI_FONT}`;
+    const blocks = [];
+    let nh = 0;
+    for (let i = 0; i < payload.notes.length; i++) {
+      const lines = wrapLines(payload.notes[i], textW, font);
+      blocks.push({ indexLabel: `${i + 1}`, lines });
+      nh += Math.max(1, lines.length) * lh + gap;
+    }
+    nh = Math.max(nh - gap, lh);
+    const thank = splitThankYou(payload.footerBefore || '');
+    const leadSize = size;
+    const leadLh = lh + rpx(4);
+    const leadLines = thank.lead ? thankYouLines(thank.lead, innerW, leadSize) : [];
+    const leadH = leadLines.length ? leadLines.length * leadLh + rpx(8) : 0;
+    const footerText = (thank.rest || '')
+      + (payload.email || '')
+      + (payload.emailHint || Version.EMAIL_COPY_HINT || '')
+      + (payload.footerAfter || payload.footer || '');
+    const fl = wrapLines(footerText, innerW, font);
+    const fh = Math.max(1, fl.length) * lh + lh * 0.35;
+    return {
+      font,
+      blocks,
+      notesH: nh,
+      footH: fh,
+      leadSize,
+      leadLh,
+      leadH,
+      footerRest: thank.rest,
+      lead: thank.lead,
+      contentH: nh + midGap + leadH + fh
+    };
+  };
+
+  let fitted = measure(bodySize, bodyLh, blockGap);
+  const frameH = padTop + headerH + rpx(22) + btnGap + btnH + padBottom;
+  let cardH = Math.min(maxCardH, frameH + fitted.contentH);
+  let midAvail = cardH - frameH;
+
+  let guard = 0;
+  while (fitted.contentH > midAvail && bodySize > rpx(20) && guard < 14) {
+    bodySize -= rpx(1);
+    bodyLh = Math.max(rpx(30), bodySize + rpx(12));
+    blockGap = Math.max(rpx(8), blockGap - 1);
+    midGap = Math.max(rpx(12), midGap - 1);
+    fitted = measure(bodySize, bodyLh, blockGap);
+    cardH = Math.min(maxCardH, frameH + fitted.contentH);
+    midAvail = cardH - frameH;
+    guard += 1;
+  }
+
+  // 最终以装下全部文字为准撑开卡片（不超过屏高）
+  cardH = Math.min(maxCardH, frameH + fitted.contentH);
+  const cardX = (W - cardW) / 2;
+  const cardY = Math.max(SAFE_TOP + rpx(8), (H - cardH) / 2);
+
+  const noteBlocks = fitted.blocks;
+  const bodyFont = fitted.font;
+
+  ctx.fillStyle = 'rgba(42, 26, 20, 0.42)';
+  ctx.fillRect(0, 0, W, H);
+
+  roundRect(cardX, cardY, cardW, cardH, 22);
+  ctx.fillStyle = COLORS.card;
+  ctx.fill();
+  ctx.strokeStyle = COLORS.cardBorder;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.beginPath();
+  roundRect(cardX, cardY, cardW, cardH, 22);
+  ctx.clip();
+  const wash = ctx.createRadialGradient(
+    cardX + cardW * 0.5,
+    cardY + rpx(16),
+    rpx(8),
+    cardX + cardW * 0.5,
+    cardY + rpx(16),
+    cardW * 0.55
+  );
+  wash.addColorStop(0, 'rgba(166, 124, 82, 0.10)');
+  wash.addColorStop(1, 'rgba(166, 124, 82, 0)');
+  ctx.fillStyle = wash;
+  ctx.fillRect(cardX, cardY, cardW, rpx(140));
+  ctx.restore();
+
+  drawCoverText(payload.title, W / 2, cardY + padTop + rpx(22), rpx(38), COLORS.title, rpx(8), null, 'bold');
+  drawText(payload.subtitle, W / 2, cardY + padTop + rpx(60), rpx(22), COLORS.subtitle, 'center', UI_FONT, '600');
+
+  const divY = cardY + padTop + headerH - rpx(14);
+  ctx.strokeStyle = 'rgba(93, 64, 55, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cardX + padX, divY);
+  ctx.lineTo(W / 2 - rpx(28), divY);
+  ctx.moveTo(W / 2 + rpx(28), divY);
+  ctx.lineTo(cardX + cardW - padX, divY);
+  ctx.stroke();
+  drawStone(W / 2 - rpx(10), divY, rpx(6), 1);
+  drawStone(W / 2 + rpx(10), divY, rpx(6), 2);
+
+  let y = divY + rpx(24) + bodySize * 0.35;
+  ctx.textBaseline = 'middle';
+
+  for (let n = 0; n < noteBlocks.length; n++) {
+    const block = noteBlocks[n];
+    const bulletX = cardX + padX + rpx(10);
+    ctx.beginPath();
+    ctx.arc(bulletX, y, rpx(5), 0, Math.PI * 2);
+    ctx.fillStyle = n % 2 === 0 ? COLORS.btn : COLORS.btnAlt;
+    ctx.fill();
+
+    ctx.textAlign = 'left';
+    ctx.font = bodyFont;
+    ctx.fillStyle = COLORS.title;
+    for (let li = 0; li < block.lines.length; li++) {
+      ctx.fillText(block.lines[li], cardX + padX + rpx(28), y + li * bodyLh);
+    }
+    y += block.lines.length * bodyLh + blockGap;
+  }
+
+  const dashY = y - blockGap + midGap * 0.4;
+  ctx.strokeStyle = 'rgba(141, 110, 99, 0.35)';
+  ctx.lineWidth = 1;
+  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([rpx(4), rpx(6)]);
+  ctx.beginPath();
+  ctx.moveTo(cardX + padX, dashY);
+  ctx.lineTo(cardX + cardW - padX, dashY);
+  ctx.stroke();
+  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+
+  y = dashY + rpx(20) + fitted.leadSize * 0.45;
+  if (fitted.lead) {
+    const used = drawThankYouLines(W / 2, y, fitted.lead, innerW, fitted.leadSize, fitted.leadLh);
+    y += used + rpx(8);
+  }
+  drawFooterWithEmail(
+    cardX + padX,
+    y,
+    cardX + cardW - padX,
+    bodyFont,
+    bodyLh,
+    fitted.footerRest || '',
+    payload.email || Version.CONTACT_EMAIL,
+    payload.emailHint || Version.EMAIL_COPY_HINT || '',
+    payload.footerAfter || ''
+  );
+
+  const bw = rpx(260);
+  const bx = (W - bw) / 2;
+  const by = cardY + cardH - padBottom - btnH;
+  addButton('whatsNewOk', bx, by, bw, btnH, '知道了');
+}
+
 function render() {
   if (!appActive) return;
   prepareCanvas();
@@ -1405,8 +2233,8 @@ function render() {
     case 'home':
       renderHome();
       break;
-    case 'rules':
-      renderRules();
+    case 'settings':
+      renderSettings();
       break;
     case 'rank':
       renderRank();
@@ -1416,6 +2244,14 @@ function render() {
       break;
     default:
       break;
+  }
+
+  if (privacyDialogOn) {
+    buttons = [];
+    drawPrivacyOverlay();
+  } else if (whatsNewOpen) {
+    buttons = [];
+    drawWhatsNewOverlay();
   }
 
   buttons.forEach(drawButton);
@@ -1463,7 +2299,22 @@ function preparePvpResultCopy() {
 }
 
 function handleAction(id) {
+  if (privacyDialogOn) {
+    if (id === 'privacyContract') {
+      try {
+        if (typeof wx.openPrivacyContract === 'function') wx.openPrivacyContract({});
+      } catch (e) {}
+    }
+    return;
+  }
+  if (whatsNewOpen && id !== 'whatsNewOk' && id !== 'copyEmail') return;
   switch (id) {
+    case 'copyEmail':
+      copyContactEmail();
+      return;
+    case 'whatsNewOk':
+      closeWhatsNew();
+      return;
     case 'start':
       clearOppTimer();
       clearPvpSession();
@@ -1485,31 +2336,31 @@ function handleAction(id) {
       clearOppTimer();
       openRankBoard();
       return;
-    case 'rules':
+    case 'settings':
       clearOppTimer();
       stopRankAnim();
-      screen = 'rules';
+      settingsView = 'menu';
+      screen = 'settings';
+      break;
+    case 'setRules':
+      settingsView = 'rules';
+      break;
+    case 'setVersion':
+      settingsView = 'version';
+      break;
+    case 'setContact':
+      settingsView = 'contact';
+      break;
+    case 'backSettings':
+      settingsView = 'menu';
+      whatsNewEmailHit = null;
       break;
     case 'backHome':
       stopRankAnim();
+      settingsView = 'menu';
+      whatsNewEmailHit = null;
       screen = 'home';
       killGameSession(true);
-      break;
-    case 'level1':
-      clearOppTimer();
-      statsRecorded = false;
-      game.startLevel(1);
-      resultTitle = '';
-      resultSub = '';
-      invalidateWinCellMap();
-      break;
-    case 'level2':
-      clearOppTimer();
-      statsRecorded = false;
-      game.startLevel(2);
-      resultTitle = '';
-      resultSub = '';
-      invalidateWinCellMap();
       break;
     case 'undo':
       if (game.undo()) {
@@ -1531,7 +2382,7 @@ function handleAction(id) {
     case 'nextLevel': {
       clearOppTimer();
       statsRecorded = false;
-      const next = Math.min(2, (game.level || 1) + 1);
+      const next = Math.min(MAX_LEVEL, (game.level || 1) + 1);
       game.reset();
       game.startLevel(next);
       resultTitle = '';
@@ -1539,8 +2390,19 @@ function handleAction(id) {
       invalidateWinCellMap();
       break;
     }
-    default:
+    default: {
+      const m = /^level(\d+)$/.exec(id);
+      if (m) {
+        const lv = Math.max(1, Math.min(MAX_LEVEL, parseInt(m[1], 10) || 1));
+        clearOppTimer();
+        statsRecorded = false;
+        game.startLevel(lv);
+        resultTitle = '';
+        resultSub = '';
+        invalidateWinCellMap();
+      }
       break;
+    }
   }
   render();
 }
@@ -1548,6 +2410,12 @@ function handleAction(id) {
 function handleTouch(x, y) {
   if (!appActive || oppPending) return;
   if (isPvpMode() && pvpBusy) return;
+  if (privacyDialogOn) return;
+  if (whatsNewOpen) {
+    const btnId = hitButton(x, y);
+    if (btnId === 'whatsNewOk') handleAction(btnId);
+    return;
+  }
   const btnId = hitButton(x, y);
   if (btnId) {
     handleAction(btnId);
@@ -1602,12 +2470,68 @@ function handleTouch(x, y) {
   }
 }
 
+let pendingEmailCopy = false;
+
 function onTouchStart(e) {
   if (!e.touches || !e.touches.length) return;
-  handleTouch(e.touches[0].clientX, e.touches[0].clientY);
+  const x = e.touches[0].clientX;
+  const y = e.touches[0].clientY;
+  if (privacyDialogOn) {
+    pendingEmailCopy = false;
+    const id = hitButton(x, y);
+    pendingPrivacyId = (id === 'privacyAgree' || id === 'privacyDeny') ? id : null;
+    if (id === 'privacyContract') handleAction(id);
+    return;
+  }
+  pendingPrivacyId = null;
+  // 剪贴板与隐私同意都只认完整点击（touchend），按下时调用会被微信判失败
+  if ((whatsNewOpen || (screen === 'settings' && settingsView === 'contact')) && hitWhatsNewEmail(x, y)) {
+    pendingEmailCopy = true;
+    return;
+  }
+  pendingEmailCopy = false;
+  handleTouch(x, y);
+}
+
+function finishPrivacyTap(id) {
+  if (id === 'privacyAgree') {
+    clipToken++;
+    flushPrivacy('agree');
+    copyContactEmail();
+    schedulePaint(true);
+    return;
+  }
+  if (id === 'privacyDeny') {
+    clipToken++;
+    flushPrivacy('disagree');
+    schedulePaint(true);
+  }
+}
+
+function onTouchEnd(e) {
+  if (pendingPrivacyId) {
+    const id = pendingPrivacyId;
+    pendingPrivacyId = null;
+    const t = e && e.changedTouches && e.changedTouches[0];
+    const hit = t ? hitButton(t.clientX, t.clientY) : id;
+    if (hit && hit !== id) return;
+    finishPrivacyTap(id);
+    return;
+  }
+  if (!pendingEmailCopy) return;
+  pendingEmailCopy = false;
+  if (!whatsNewOpen && !(screen === 'settings' && settingsView === 'contact')) return;
+  copyContactEmail();
+}
+
+function onTouchCancel() {
+  pendingEmailCopy = false;
+  pendingPrivacyId = null;
 }
 
 wx.onTouchStart(onTouchStart);
+if (typeof wx.onTouchEnd === 'function') wx.onTouchEnd(onTouchEnd);
+if (typeof wx.onTouchCancel === 'function') wx.onTouchCancel(onTouchCancel);
 
 wx.onHide(() => {
   appActive = false;
@@ -1616,11 +2540,19 @@ wx.onHide(() => {
   try {
     Rank.flush();
   } catch (e) {}
+  try {
+    pausePvpForBackground();
+  } catch (e) {}
 });
 
 wx.onShow((res) => {
   appActive = true;
   try {
+    // 对战中优先恢复房间，避免分享 query 再次触发进房流程
+    if (isPvpMode() && pvpRoomId) {
+      resumePvpAfterForeground();
+      return;
+    }
     if (res && res.query && tryConsumePvpQuery(res.query)) {
       schedulePaint(true);
       return;
@@ -1754,6 +2686,7 @@ function setupShare() {
 }
 
 function boot() {
+  setupPrivacy();
   prepareCanvas();
   try {
     ensureBgCache();
@@ -1767,9 +2700,10 @@ function boot() {
     Rank.requestCloudRestore(openDataContext);
   } catch (e) {}
 
+  let joinedByInvite = false;
   try {
     const launch = wx.getLaunchOptionsSync && wx.getLaunchOptionsSync();
-    if (launch && launch.query) tryConsumePvpQuery(launch.query);
+    if (launch && launch.query) joinedByInvite = !!tryConsumePvpQuery(launch.query);
   } catch (e) {}
 
   // 等两帧后再首绘：保证首页一开始就是清晰字
@@ -1786,6 +2720,15 @@ function boot() {
     firstPaint();
   }
   bootPaintTimer = setTimeout(firstPaint, 160);
+
+  // 首屏绘制后再弹版本说明，避免挡住启动；邀请进房时延后到回到首页再弹
+  setTimeout(() => {
+    if (!appActive) return;
+    if (joinedByInvite || (isPvpMode() && pvpRoomId)) return;
+    try {
+      openWhatsNewIfNeeded();
+    } catch (e) {}
+  }, 480);
 }
 
 boot();

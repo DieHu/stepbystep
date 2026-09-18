@@ -327,6 +327,11 @@ function bindListeners() {
       if (typeof onControlCb === 'function') onControlCb(msg);
       return;
     }
+    // 切后台暂停 / 回前台继续
+    if (msg.t === 'pause' || msg.t === 'resume') {
+      if (typeof onControlCb === 'function') onControlCb(msg);
+      return;
+    }
     const state = msgToState(msg);
     if (state && typeof onStateCb === 'function') onStateCb(state);
   };
@@ -355,6 +360,18 @@ function bindListeners() {
   try {
     if (typeof manager.onLogout === 'function') {
       manager.onLogout(onLogoutHandler);
+    }
+  } catch (e) {}
+
+  // 游戏服务断线时尽量自动重连（有则接）
+  try {
+    if (typeof manager.onDisconnect === 'function' && typeof manager.reconnect === 'function') {
+      manager.onDisconnect(() => {
+        if (!accessInfo) return;
+        callApi('reconnect', { accessInfo }).catch(() => {
+          loggedIn = false;
+        });
+      });
     }
   } catch (e) {}
 
@@ -491,6 +508,58 @@ function respondRematch(payload) {
   );
 }
 
+function notifyPause(payload) {
+  return broadcastRaw(
+    JSON.stringify({
+      t: 'pause',
+      from: payload.from || 1,
+      v: payload.ver || 0
+    })
+  );
+}
+
+function notifyResume(payload) {
+  return broadcastRaw(
+    JSON.stringify({
+      t: 'resume',
+      from: payload.from || 1,
+      v: payload.ver || 0
+    })
+  );
+}
+
+/**
+ * 切回前台后恢复房间连接：重新 login，必要时 reconnect / 再 joinRoom。
+ * 不清理本地对局状态，仅恢复通道以便继续广播。
+ */
+function ensureInRoom(ai, mySide) {
+  const target = ai || accessInfo;
+  if (!target) return Promise.reject(new Error('房间已失效'));
+  accessInfo = target;
+  const side = mySide === 2 ? 2 : 1;
+
+  return login()
+    .then(() => {
+      bindListeners();
+      const manager = getGsm();
+      if (typeof manager.reconnect === 'function') {
+        return callApi('reconnect', { accessInfo: target }).catch(() => null);
+      }
+      return null;
+    })
+    .then(() => {
+      // 已在房则 getRoomInfo 成功；否则尝试用原执棋身份重新加入
+      if (typeof getGsm().getRoomInfo !== 'function') return null;
+      return callApi('getRoomInfo', {}).catch(() =>
+        callApi('joinRoom', {
+          accessInfo: target,
+          memberExtInfo: String(side)
+        }).catch(() => null)
+      );
+    })
+    .then(() => ({ accessInfo: target }));
+}
+
 function getLastError() {
   return lastErr;
 }
@@ -511,6 +580,9 @@ module.exports = {
   notifyReady,
   requestRematch,
   respondRematch,
+  notifyPause,
+  notifyResume,
+  ensureInRoom,
   startSync,
   stopSync,
   resetSession,

@@ -18,7 +18,8 @@ class GameEngine {
   }
 
   startLevel(level) {
-    this.level = level;
+    const lv = Math.max(1, Math.min(GameEngine.MAX_LEVEL, level | 0));
+    this.level = lv;
     this.gameStarted = true;
     this.pvp = false;
     this.board = Array.from({ length: 15 }, () => Array(15).fill(0));
@@ -262,7 +263,8 @@ class GameEngine {
   }
 
   // 单次遍历完成急所分类；进攻类保留前几名，最优不安全时改用次优
-  scanUrgentMoves(board, candidates) {
+  scanUrgentMoves(board, candidates, rankedKeep) {
+    const keep = rankedKeep == null ? 5 : rankedKeep;
     const best = {
       win2: null,
       win1: null,
@@ -289,7 +291,7 @@ class GameEngine {
 
       if (a.line >= 4 || a.halfFour > 0 || a.openFour > 0) {
         const score = (a.openFour > 0 ? 1000 : 0) + (a.line >= 4 ? 500 : 0) + a.halfFour * 100 + a.line;
-        this.pushRanked(best.four2, { move: [i, j], score }, 5);
+        this.pushRanked(best.four2, { move: [i, j], score }, keep);
       }
 
       let rank2 = -1;
@@ -299,13 +301,13 @@ class GameEngine {
       else if (a.halfFour >= 1 && a.openThree >= 1) rank2 = 340;
       else if (a.openThree >= 2) rank2 = 300;
       else if (a.halfFour >= 1) rank2 = 250;
-      if (rank2 >= 250) this.pushRanked(best.dual2, { move: [i, j], score: rank2 }, 5);
+      if (rank2 >= 250) this.pushRanked(best.dual2, { move: [i, j], score: rank2 }, keep);
 
       let t2 = -1;
       if (a.openThree >= 2) t2 = 300;
       else if (a.openThree >= 1) t2 = 200 + a.line;
       else if (a.line >= 3) t2 = 120 + a.line;
-      if (t2 >= 200) this.pushRanked(best.three2, { move: [i, j], score: t2 }, 5);
+      if (t2 >= 200) this.pushRanked(best.three2, { move: [i, j], score: t2 }, keep);
 
       board[i][j] = 1;
       const p = this.probePoint(i, j, 1, board);
@@ -373,25 +375,97 @@ class GameEngine {
     return true;
   }
 
+  /**
+   * 关卡 AI 参数。第 1 / 2 关与历史版本完全一致；第 3–10 关在第 2 关基础上递增。
+   */
+  getAiProfile(level) {
+    const lv = Math.max(1, Math.min(GameEngine.MAX_LEVEL, level | 0));
+    if (lv <= 1) {
+      return {
+        easy: true,
+        candidateLimit: 32,
+        attackW: 1.05,
+        defendW: 1.0,
+        useHardEval: false,
+        unsafePenalty: 0,
+        dual1Min: 250,
+        three1Min: 100,
+        rankedKeep: 5,
+        openFourAtk: 0,
+        halfFourAtk: 0,
+        dualThreeAtk: 0,
+        openThreeAtk: 0,
+        openFourDef: 0,
+        halfFourDef: 0,
+        dualThreeDef: 0,
+        openThreeDef: 0
+      };
+    }
+    if (lv === 2) {
+      return {
+        easy: false,
+        candidateLimit: 56,
+        attackW: 1.7,
+        defendW: 1.9,
+        useHardEval: true,
+        unsafePenalty: 200000,
+        dual1Min: 250,
+        three1Min: 100,
+        rankedKeep: 5,
+        openFourAtk: 50000,
+        halfFourAtk: 16000,
+        dualThreeAtk: 22000,
+        openThreeAtk: 6000,
+        openFourDef: 55000,
+        halfFourDef: 18000,
+        dualThreeDef: 24000,
+        openThreeDef: 7000
+      };
+    }
+    // 第 3–10 关：相对第 2 关逐步加压（step=1…8）
+    const step = lv - 2;
+    return {
+      easy: false,
+      candidateLimit: Math.min(120, 56 + step * 8),
+      attackW: 1.7 + step * 0.08,
+      defendW: 1.9 + step * 0.1,
+      useHardEval: true,
+      unsafePenalty: 200000 + step * 25000,
+      dual1Min: Math.max(200, 250 - step * 6),
+      three1Min: Math.max(80, 100 - step * 2),
+      rankedKeep: Math.min(8, 5 + Math.floor(step / 2)),
+      openFourAtk: 50000 + step * 4000,
+      halfFourAtk: 16000 + step * 1500,
+      dualThreeAtk: 22000 + step * 2000,
+      openThreeAtk: 6000 + step * 500,
+      openFourDef: 55000 + step * 4500,
+      halfFourDef: 18000 + step * 1800,
+      dualThreeDef: 24000 + step * 2200,
+      openThreeDef: 7000 + step * 600
+    };
+  }
+
   opponentMove() {
     if (this.gameOver) return false;
     const board = this.board;
     const level = this.level;
+    const profile = this.getAiProfile(level);
 
     // 急所只生成一次并单次分类，兼顾效率与对局强度
     const urgent = this.getCandidates(board, 2, 0);
-    const found = this.scanUrgentMoves(board, urgent);
+    const found = this.scanUrgentMoves(board, urgent, profile.rankedKeep);
 
     if (found.win2) return this.placeOppMove(found.win2);
     if (found.win1) return this.placeOppMove(found.win1);
 
-    if (level === 1) {
+    if (profile.easy) {
+      // 第 1 关：轻量防守 + 评分（保持原逻辑）
       if (found.four1) return this.placeOppMove(found.four1);
-      if (found.three1Rank >= 100) return this.placeOppMove(found.three1);
-      const move = this.findBestMoveByScore(board, 1, urgent);
+      if (found.three1Rank >= profile.three1Min) return this.placeOppMove(found.three1);
+      const move = this.findBestMoveByScore(board, profile, urgent);
       if (move) return this.placeOppMove(move);
     } else {
-      // 做四 → 拦四 → 双线进攻 → 拦对方双线 → 拦活三 → 做活三 → 强评分
+      // 第 2 关及以后：做四 → 拦四 → 双线进攻 → 拦对方双线 → 拦活三 → 做活三 → 强评分
       let move = this.pickSafeMove(board, found.four2, urgent);
       if (move) return this.placeOppMove(move);
 
@@ -400,14 +474,14 @@ class GameEngine {
       move = this.pickSafeMove(board, found.dual2, urgent);
       if (move) return this.placeOppMove(move);
 
-      if (found.dual1Rank >= 250) return this.placeOppMove(found.dual1);
+      if (found.dual1Rank >= profile.dual1Min) return this.placeOppMove(found.dual1);
 
-      if (found.three1Rank >= 100) return this.placeOppMove(found.three1);
+      if (found.three1Rank >= profile.three1Min) return this.placeOppMove(found.three1);
 
       move = this.pickSafeMove(board, found.three2, urgent);
       if (move) return this.placeOppMove(move);
 
-      move = this.findBestMoveByScore(board, 2, urgent);
+      move = this.findBestMoveByScore(board, profile, urgent);
       if (move) return this.placeOppMove(move);
     }
 
@@ -461,10 +535,11 @@ class GameEngine {
     return null;
   }
 
-  pickScoreCandidates(sharedUrgent, hard) {
-    const limit = hard ? 56 : 32;
+  pickScoreCandidates(sharedUrgent, profile) {
+    const limit = profile.candidateLimit;
+    const radius = profile.easy ? 1 : 2;
     if (!sharedUrgent || !sharedUrgent.length) {
-      return this.getCandidates(this.board, hard ? 2 : 1, limit);
+      return this.getCandidates(this.board, radius, limit);
     }
     if (sharedUrgent.length <= limit) return sharedUrgent;
     const sorted = sharedUrgent.slice();
@@ -473,12 +548,11 @@ class GameEngine {
     return sorted;
   }
 
-  findBestMoveByScore(board, level, sharedUrgent) {
-    const hard = level === 2;
-    const candidates = this.pickScoreCandidates(sharedUrgent, hard);
-    // 按关卡设置攻防评分权重
-    const attackW = hard ? 1.7 : 1.05;
-    const defendW = hard ? 1.9 : 1.0;
+  findBestMoveByScore(board, profile, sharedUrgent) {
+    const hard = !!profile.useHardEval;
+    const candidates = this.pickScoreCandidates(sharedUrgent, profile);
+    const attackW = profile.attackW;
+    const defendW = profile.defendW;
     let best = null;
     let bestScore = -Infinity;
 
@@ -490,10 +564,10 @@ class GameEngine {
       const a = this.probePoint(i, j, 2, board);
       let oppScore = hard ? a.evalHard : a.evalEasy;
       if (hard) {
-        if (a.openFour) oppScore += 50000;
-        if (a.halfFour) oppScore += 16000;
-        if (a.openThree >= 2) oppScore += 22000;
-        else if (a.openThree) oppScore += 6000;
+        if (a.openFour) oppScore += profile.openFourAtk;
+        if (a.halfFour) oppScore += profile.halfFourAtk;
+        if (a.openThree >= 2) oppScore += profile.dualThreeAtk;
+        else if (a.openThree) oppScore += profile.openThreeAtk;
       }
       board[i][j] = 0;
 
@@ -501,16 +575,18 @@ class GameEngine {
       const p = this.probePoint(i, j, 1, board);
       let playerScore = hard ? p.evalHard : p.evalEasy;
       if (hard) {
-        if (p.openFour) playerScore += 55000;
-        if (p.halfFour) playerScore += 18000;
-        if (p.openThree >= 2) playerScore += 24000;
-        else if (p.openThree) playerScore += 7000;
+        if (p.openFour) playerScore += profile.openFourDef;
+        if (p.halfFour) playerScore += profile.halfFourDef;
+        if (p.openThree >= 2) playerScore += profile.dualThreeDef;
+        else if (p.openThree) playerScore += profile.openThreeDef;
       }
       board[i][j] = 0;
 
       let score = oppScore * attackW + playerScore * defendW;
       // 对每个候选做不安全惩罚（复用急所列表，避免重复扫描）
-      if (hard && this.isUnsafeOppMove(board, i, j, sharedUrgent)) score -= 200000;
+      if (hard && profile.unsafePenalty > 0 && this.isUnsafeOppMove(board, i, j, sharedUrgent)) {
+        score -= profile.unsafePenalty;
+      }
 
       if (score > bestScore) {
         bestScore = score;
@@ -547,5 +623,7 @@ class GameEngine {
     return null;
   }
 }
+
+GameEngine.MAX_LEVEL = 10;
 
 module.exports = GameEngine;

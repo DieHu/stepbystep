@@ -44,12 +44,56 @@ const COLORS = {
 };
 
 const UI_FONT = 'sans-serif';
-const MAX_LEVEL = GameEngine.MAX_LEVEL || 10;
+const MAX_LEVEL = GameEngine.MAX_LEVEL || 1000;
+const CAMPAIGN_LEVEL_KEY = 'miaozilianzhu_campaign_level';
+
+function getSavedCampaignLevel() {
+  try {
+    const v = parseInt(wx.getStorageSync(CAMPAIGN_LEVEL_KEY), 10);
+    if (v >= 1 && v <= MAX_LEVEL) return v;
+  } catch (e) {}
+  return 1;
+}
+
+function saveCampaignLevel(level) {
+  const lv = Math.max(1, Math.min(MAX_LEVEL, level | 0));
+  try {
+    wx.setStorageSync(CAMPAIGN_LEVEL_KEY, String(lv));
+  } catch (e) {}
+}
 
 const WIN_TITLES = ['你赢了！', '胜利！', '过关！'];
 const WIN_SUBS = ['连珠成功，干得漂亮', '这一局下得很稳', '继续挑战下一关吧'];
 const LOSE_TITLES = ['你输了', '惜败', '再来一局？'];
 const LOSE_SUBS = ['差一步，下次就能赢', '别灰心，再战一盘', '稳住心态，卷土重来'];
+
+/** 人机通关随机激励语（过关浮层展示） */
+const LEVEL_CLEAR_CHEERS = [
+  '这一步很精彩，下一关等你来继续证明自己。',
+  '黑白之间，你的耐心比胜负更值得称赞。',
+  '连胜的不只是棋子，还有越来越稳的心态。',
+  '好棋！你离真正的「妙手」又近了一步。',
+  '对面已经尽力了，而你更胜一筹。',
+  '稳住节奏的人，终会连珠制胜。',
+  '这一盘下得漂亮，别低调，你值得这句夸奖。',
+  '星落棋盘，胜负已分——今天的主角是你。',
+  '每一次落子都算数，你已经走在正确的路上。',
+  '难关不过是一关，而你正在一关关跨越。',
+  '你的思路很清晰，继续保持这份专注。',
+  '棋盘不会说谎，它记住了你的每一步好棋。',
+  '再难的对手，也挡不住一颗想赢的心。',
+  '连珠成功！请把这份手感带进下一关。',
+  '赢得很体面，下一关等你再来一局精彩的。',
+  '你用实力说话的样子，真的很好看。',
+  '从入门到进阶，这一关就是最好的里程碑。',
+  '别停，你的潜力远不止眼前这一盘。',
+  '今夜又多了一颗亮起的「连胜之星」。',
+  '厉害！连 AI 都想向你请教这一手。'
+];
+
+function pickLevelClearCheer() {
+  return pick(LEVEL_CLEAR_CHEERS);
+}
 
 let screen = 'home';
 let game = new GameEngine();
@@ -90,6 +134,7 @@ let whatsNewOpen = false;
 let whatsNewPayload = null;
 let whatsNewEmailHit = null;
 let settingsView = 'menu';
+let campaignClearCheer = '';
 
 try {
   if (typeof wx.getOpenDataContext === 'function') {
@@ -1308,6 +1353,56 @@ function drawThankYouLines(centerX, firstMidY, text, maxW, size, lh) {
   return lines.length * lh;
 }
 
+function normalizeCreditsLines(lines) {
+  if (Array.isArray(lines) && lines.length) return lines.slice();
+  if (typeof lines === 'string' && lines) {
+    return lines.split(/[｜|]/).map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function measureCredits(title, lines, maxW, titleSize, bodySize, titleLh, bodyLh) {
+  const titleFont = `bold ${crispFontSize(titleSize)}px ${UI_FONT}`;
+  const bodyFont = `500 ${crispFontSize(bodySize)}px ${UI_FONT}`;
+  const titleLines = title ? wrapLines(title, maxW, titleFont) : [];
+  const bodyLines = normalizeCreditsLines(lines);
+  ctx.font = bodyFont;
+  let bodyW = 0;
+  for (let i = 0; i < bodyLines.length; i++) {
+    bodyW = Math.max(bodyW, ctx.measureText(bodyLines[i]).width);
+  }
+  const h = titleLines.length * titleLh
+    + (bodyLines.length ? rpx(8) + bodyLines.length * bodyLh : 0);
+  return { titleLines, bodyLines, titleFont, bodyFont, bodyW, h };
+}
+
+/** 标题居中；名单一人一行、左对齐（整块相对卡片居中）。firstMidY 为标题中线。 */
+function drawCreditsBlock(centerX, firstMidY, title, lines, maxW, titleSize, bodySize, titleLh, bodyLh) {
+  const m = measureCredits(title, lines, maxW, titleSize, bodySize, titleLh, bodyLh);
+  if (!m.h) return 0;
+  let y = firstMidY;
+  ctx.textBaseline = 'middle';
+  ctx.font = m.titleFont;
+  ctx.fillStyle = COLORS.btn;
+  ctx.textAlign = 'center';
+  for (let i = 0; i < m.titleLines.length; i++) {
+    ctx.fillText(m.titleLines[i], centerX, y);
+    y += titleLh;
+  }
+  if (m.bodyLines.length) {
+    y += rpx(8);
+    const left = centerX - Math.min(maxW, m.bodyW) / 2;
+    ctx.font = m.bodyFont;
+    ctx.fillStyle = COLORS.subtitle;
+    ctx.textAlign = 'left';
+    for (let i = 0; i < m.bodyLines.length; i++) {
+      ctx.fillText(m.bodyLines[i], left, y);
+      y += bodyLh;
+    }
+  }
+  return m.h;
+}
+
 function renderContact() {
   const payload = Version.getWhatsNewPayload();
   drawCoverText('联系我们', W / 2, SAFE_TOP + rpx(72), rpx(52), COLORS.title, rpx(8), null, 'bold');
@@ -1319,6 +1414,8 @@ function renderContact() {
   const lead = thank.lead;
   const invite = thank.rest;
   const tail = after.replace(/^，/, '');
+  const creditsTitle = payload.creditsTitle || Version.CREDITS_TITLE || '';
+  const creditsLines = payload.creditsLines || Version.CREDITS_LINES || [];
 
   const cardX = W * 0.08;
   const cardW = W * 0.84;
@@ -1331,9 +1428,20 @@ function renderContact() {
   const leadLines = lead ? thankYouLines(lead, textW, leadSize) : [];
   const inviteLines = invite ? wrapLines(invite, textW, font) : [];
   const tailLines = wrapLines(tail, textW, font);
+  const creditsTitleSize = rpx(30);
+  const creditsBodySize = rpx(26);
+  const creditsTitleLh = rpx(48);
+  const creditsBodyLh = rpx(44);
+  const credits = measureCredits(
+    creditsTitle, creditsLines, textW,
+    creditsTitleSize, creditsBodySize, creditsTitleLh, creditsBodyLh
+  );
   const blockGap = rpx(36);
   const leadBlockH = leadLines.length * leadLh;
-  const textH = leadBlockH + (inviteLines.length + 1 + tailLines.length) * bodyLh + blockGap * 2;
+  const textH = leadBlockH
+    + (inviteLines.length + 1 + tailLines.length) * bodyLh
+    + blockGap * 2
+    + (credits.h ? blockGap + credits.h : 0);
   const cardH = textH + rpx(80);
   const cardY = SAFE_TOP + rpx(168);
 
@@ -1398,6 +1506,14 @@ function renderContact() {
     y += bodyLh;
   }
 
+  if (credits.h) {
+    y += blockGap + creditsTitleLh * 0.5;
+    drawCreditsBlock(
+      W / 2, y, creditsTitle, creditsLines, textW,
+      creditsTitleSize, creditsBodySize, creditsTitleLh, creditsBodyLh
+    );
+  }
+
   const bw = rpx(240);
   const bh = rpx(72);
   addButton('backSettings', (W - bw) / 2, cardY + cardH + rpx(48), bw, bh, '返回设置', 'alt');
@@ -1416,7 +1532,6 @@ function renderSettings() {
     renderContact();
     return;
   }
-
   drawCoverText('设置', W / 2, SAFE_TOP + rpx(78), rpx(64), COLORS.title, rpx(14), null, 'bold');
 
   const items = [
@@ -1662,8 +1777,63 @@ function drawStatusBar() {
   if (isPvpMode()) {
     drawText(sub, W / 2, y + rpx(36), Math.max(14, Math.round(rpx(26))), COLORS.subtitle, 'center', UI_FONT, '500');
   } else if (game.gameStarted) {
-    drawText(`第 ${game.level} 关`, W / 2, y + rpx(36), Math.max(14, Math.round(rpx(26))), COLORS.subtitle, 'center', UI_FONT, '500');
+    drawText(`${game.level}/${MAX_LEVEL}`, W / 2, y + rpx(36), Math.max(14, Math.round(rpx(26))), COLORS.subtitle, 'center', UI_FONT, '500');
   }
+}
+
+/** 绘制通关激励卡片；返回卡片高度 */
+function drawCampaignClearCard(centerX, centerY, level, cheer) {
+  const padX = rpx(36);
+  const cardW = Math.min(W * 0.88, rpx(620));
+  const innerW = cardW - padX * 2;
+  const cheerSize = rpx(30);
+  const cheerLh = rpx(48);
+  const cheerFont = `500 ${crispFontSize(cheerSize)}px ${UI_FONT}`;
+  const lines = wrapLines(String(cheer || ''), innerW, cheerFont);
+  const headerH = rpx(108);
+  const cardH = headerH + Math.max(1, lines.length) * cheerLh + rpx(28);
+  const cardX = centerX - cardW / 2;
+  const cardY = centerY - cardH / 2;
+
+  roundRect(cardX, cardY, cardW, cardH, 22);
+  ctx.fillStyle = COLORS.card;
+  ctx.fill();
+  ctx.strokeStyle = '#A5D6A7';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  drawCoverText('通关', centerX, cardY + rpx(40), rpx(44), COLORS.win, rpx(6), null, 'bold');
+  drawText(`第 ${level} 关 · ${level}/${MAX_LEVEL}`, centerX, cardY + rpx(84), rpx(24), COLORS.subtitle, 'center', UI_FONT, '500');
+
+  const divY = cardY + headerH - rpx(8);
+  ctx.strokeStyle = 'rgba(93, 64, 55, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cardX + padX, divY);
+  ctx.lineTo(centerX - rpx(24), divY);
+  ctx.moveTo(centerX + rpx(24), divY);
+  ctx.lineTo(cardX + cardW - padX, divY);
+  ctx.stroke();
+  drawStone(centerX - rpx(8), divY, rpx(5), 1);
+  drawStone(centerX + rpx(8), divY, rpx(5), 2);
+
+  let y = divY + rpx(32);
+  ctx.font = cheerFont;
+  ctx.fillStyle = COLORS.btn;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], centerX, y);
+    y += cheerLh;
+  }
+  return cardH;
+}
+
+function drawCampaignClearOverlay(level, cheer) {
+  ctx.fillStyle = 'rgba(42, 26, 20, 0.42)';
+  ctx.fillRect(0, 0, W, H);
+  const centerY = Math.min(H * 0.42, SAFE_TOP + rpx(320));
+  drawCampaignClearCard(W / 2, centerY, level, cheer);
 }
 
 function drawResultModal() {
@@ -1671,18 +1841,18 @@ function drawResultModal() {
 
   const isWin = isPvpMode() ? game.winner === pvpMySide : game.winner === 1;
   const layout = getBoardLayout();
+  const campaignCelebrate = !isPvpMode() && isWin && campaignClearCheer;
   const title = resultTitle || (isWin ? pick(WIN_TITLES) : pick(LOSE_TITLES));
   const sub = resultSub || (isWin ? pick(WIN_SUBS) : pick(LOSE_SUBS));
   resultTitle = title;
   resultSub = sub;
 
-  // 结果条放在棋盘下方，不遮挡棋盘
   const cardW = Math.min(W * 0.92, layout.size + 12);
-  const cardH = layout.btnH;
-  const cardX = (W - cardW) / 2;
-  const cardY = layout.btnY;
   const pad = rpx(16);
   const bh = rpx(64);
+  const cardH = campaignCelebrate ? pad * 2 + bh : layout.btnH;
+  const cardX = (W - cardW) / 2;
+  const cardY = layout.btnY;
 
   roundRect(cardX, cardY, cardW, cardH, 18);
   ctx.fillStyle = COLORS.card;
@@ -1691,13 +1861,15 @@ function drawResultModal() {
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  const titleColor = isWin ? COLORS.win : COLORS.lose;
-  drawText(title, W / 2, cardY + pad + rpx(22), rpx(36), titleColor, 'center', UI_FONT, 'bold');
-  drawText(sub, W / 2, cardY + pad + rpx(54), rpx(24), COLORS.subtitle, 'center', UI_FONT, '500');
+  if (!campaignCelebrate) {
+    const titleColor = isWin ? COLORS.win : COLORS.lose;
+    drawText(title, W / 2, cardY + pad + rpx(22), rpx(36), titleColor, 'center', UI_FONT, 'bold');
+    drawText(sub, W / 2, cardY + pad + rpx(54), rpx(24), COLORS.subtitle, 'center', UI_FONT, '500');
+  }
 
   const bw = rpx(210);
   const gap = rpx(18);
-  const by = cardY + cardH - pad - bh;
+  const by = campaignCelebrate ? cardY + pad : cardY + cardH - pad - bh;
 
   if (isPvpMode()) {
     addButton(
@@ -1722,49 +1894,15 @@ function renderGame() {
   drawStatusBar();
 
   if (!game.gameStarted) {
-    const layout = getBoardLayout();
-    ctx.fillStyle = '#F3EAD8';
-    roundRect(layout.x - 6, layout.y - 6, layout.size + 12, layout.size + 12, 12);
-    ctx.fill();
-
-    const cols = 2;
-    const rows = Math.ceil(MAX_LEVEL / cols);
-    const bw = rpx(200);
-    const bh = rpx(56);
-    const gapX = rpx(20);
-    const gapY = rpx(14);
-    const gridW = bw * cols + gapX * (cols - 1);
-    const gridH = bh * rows + gapY * (rows - 1);
-    const panelW = Math.min(W * 0.86, Math.max(layout.size * 0.9, gridW + rpx(48)));
-    const panelH = Math.min(layout.size * 0.92, rpx(72) + gridH + rpx(40));
-    const panelX = (W - panelW) / 2;
-    const panelY = layout.y + (layout.size - panelH) / 2;
-    roundRect(panelX, panelY, panelW, panelH, 20);
-    ctx.fillStyle = COLORS.card;
-    ctx.fill();
-    ctx.strokeStyle = COLORS.cardBorder;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    drawText('请选择关卡', W / 2, panelY + rpx(48), rpx(32), COLORS.title, 'center', UI_FONT, 'bold');
-
-    const startX = (W - gridW) / 2;
-    const startY = panelY + rpx(72);
-    for (let n = 1; n <= MAX_LEVEL; n++) {
-      const idx = n - 1;
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const bx = startX + col * (bw + gapX);
-      const by = startY + row * (bh + gapY);
-      const style = n % 2 === 0 ? 'alt' : undefined;
-      addButton(`level${n}`, bx, by, bw, bh, `第 ${n} 关`, style);
-    }
-
-    const backW = rpx(240);
-    addButton('backHome', (W - backW) / 2, layout.btnY, backW, layout.btnH, '返回首页', 'alt');
-    return;
+    const lv = getSavedCampaignLevel();
+    game.startLevel(lv);
   }
 
   drawBoard();
+
+  if (game.gameOver && !isPvpMode() && game.winner === 1 && campaignClearCheer) {
+    drawCampaignClearOverlay(game.level, campaignClearCheer);
+  }
 
   const layout = getBoardLayout();
   const bw = rpx(240);
@@ -2077,6 +2215,17 @@ function drawWhatsNewOverlay() {
       + (payload.footerAfter || payload.footer || '');
     const fl = wrapLines(footerText, innerW, font);
     const fh = Math.max(1, fl.length) * lh + lh * 0.35;
+    const creditsTitle = payload.creditsTitle || Version.CREDITS_TITLE || '';
+    const creditsLines = payload.creditsLines || Version.CREDITS_LINES || [];
+    const creditsTitleSize = size;
+    const creditsBodySize = Math.max(rpx(20), size - rpx(2));
+    const creditsTitleLh = lh + rpx(2);
+    const creditsBodyLh = lh;
+    const credits = measureCredits(
+      creditsTitle, creditsLines, innerW,
+      creditsTitleSize, creditsBodySize, creditsTitleLh, creditsBodyLh
+    );
+    const creditsH = credits.h ? rpx(12) + credits.h : 0;
     return {
       font,
       blocks,
@@ -2087,7 +2236,14 @@ function drawWhatsNewOverlay() {
       leadH,
       footerRest: thank.rest,
       lead: thank.lead,
-      contentH: nh + midGap + leadH + fh
+      creditsTitle,
+      creditsLines,
+      creditsTitleSize,
+      creditsBodySize,
+      creditsTitleLh,
+      creditsBodyLh,
+      creditsH,
+      contentH: nh + midGap + leadH + fh + creditsH
     };
   };
 
@@ -2194,7 +2350,7 @@ function drawWhatsNewOverlay() {
     const used = drawThankYouLines(W / 2, y, fitted.lead, innerW, fitted.leadSize, fitted.leadLh);
     y += used + rpx(8);
   }
-  drawFooterWithEmail(
+  y += drawFooterWithEmail(
     cardX + padX,
     y,
     cardX + cardW - padX,
@@ -2205,6 +2361,15 @@ function drawWhatsNewOverlay() {
     payload.emailHint || Version.EMAIL_COPY_HINT || '',
     payload.footerAfter || ''
   );
+  if (fitted.creditsH) {
+    y += rpx(12);
+    drawCreditsBlock(
+      W / 2, y,
+      fitted.creditsTitle, fitted.creditsLines, innerW,
+      fitted.creditsTitleSize, fitted.creditsBodySize,
+      fitted.creditsTitleLh, fitted.creditsBodyLh
+    );
+  }
 
   const bw = rpx(260);
   const bx = (W - bw) / 2;
@@ -2278,8 +2443,15 @@ function touchToGrid(x, y) {
 
 function prepareResultCopy() {
   const isWin = game.winner === 1;
-  resultTitle = isWin ? pick(WIN_TITLES) : pick(LOSE_TITLES);
-  resultSub = isWin ? pick(WIN_SUBS) : pick(LOSE_SUBS);
+  if (isWin) {
+    campaignClearCheer = pickLevelClearCheer();
+    resultTitle = '过关！';
+    resultSub = '';
+  } else {
+    campaignClearCheer = '';
+    resultTitle = pick(LOSE_TITLES);
+    resultSub = pick(LOSE_SUBS);
+  }
   rebuildWinCellMap();
   if (!statsRecorded) {
     statsRecorded = true;
@@ -2321,6 +2493,7 @@ function handleAction(id) {
       statsRecorded = false;
       screen = 'game';
       resetGameState();
+      game.startLevel(getSavedCampaignLevel());
       break;
     case 'pvp':
       statsRecorded = false;
@@ -2360,6 +2533,7 @@ function handleAction(id) {
       settingsView = 'menu';
       whatsNewEmailHit = null;
       screen = 'home';
+      campaignClearCheer = '';
       killGameSession(true);
       break;
     case 'undo':
@@ -2376,6 +2550,7 @@ function handleAction(id) {
       game.startLevel(level);
       resultTitle = '';
       resultSub = '';
+      campaignClearCheer = '';
       invalidateWinCellMap();
       break;
     }
@@ -2383,26 +2558,17 @@ function handleAction(id) {
       clearOppTimer();
       statsRecorded = false;
       const next = Math.min(MAX_LEVEL, (game.level || 1) + 1);
+      saveCampaignLevel(next);
       game.reset();
       game.startLevel(next);
       resultTitle = '';
       resultSub = '';
+      campaignClearCheer = '';
       invalidateWinCellMap();
       break;
     }
-    default: {
-      const m = /^level(\d+)$/.exec(id);
-      if (m) {
-        const lv = Math.max(1, Math.min(MAX_LEVEL, parseInt(m[1], 10) || 1));
-        clearOppTimer();
-        statsRecorded = false;
-        game.startLevel(lv);
-        resultTitle = '';
-        resultSub = '';
-        invalidateWinCellMap();
-      }
+    default:
       break;
-    }
   }
   render();
 }

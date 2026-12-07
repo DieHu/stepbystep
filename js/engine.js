@@ -338,6 +338,7 @@ class GameEngine {
       let t1 = -1;
       if (p.openThree >= 2) t1 = 200 + p.openThree;
       else if (p.openThree >= 1) t1 = 100 + p.openThree;
+      else if (p.line >= 3) t1 = 92 + p.line; // 冲三；仅高关 three1Min 降低后才会拦截
       if (t1 > best.three1Rank) {
         best.three1Rank = t1;
         best.three1 = [i, j];
@@ -376,7 +377,9 @@ class GameEngine {
   }
 
   /**
-   * 关卡 AI 参数。第 1 / 2 关与历史版本完全一致；第 3–10 关在第 2 关基础上递增。
+   * 关卡 AI 参数。
+   * 第 1 / 2 关与历史版本完全一致；第 3–10 关在第 2 关决策树上按关号均匀加压。
+   * （旧版 dual1Min/three1Min 下调几乎无效，rankedKeep 隔关才涨，中后期手感易「一段平、一段陡」。）
    */
   getAiProfile(level) {
     const lv = Math.max(1, Math.min(GameEngine.MAX_LEVEL, level | 0));
@@ -422,26 +425,28 @@ class GameEngine {
         openThreeDef: 7000
       };
     }
-    // 第 3–10 关：相对第 2 关逐步加压（step=1…8）
-    const step = lv - 2;
+    // 第 3–MAX 关：在第 3 关基准与终局上限之间按关号线性递增
+    const maxLv = GameEngine.MAX_LEVEL;
+    const t = maxLv <= 3 ? 1 : (lv - 3) / (maxLv - 3);
+    const mix = (from, to) => from + (to - from) * t;
     return {
       easy: false,
-      candidateLimit: Math.min(120, 56 + step * 8),
-      attackW: 1.7 + step * 0.08,
-      defendW: 1.9 + step * 0.1,
+      candidateLimit: Math.round(mix(82, 200)),
+      attackW: mix(1.97, 4.2),
+      defendW: mix(2.35, 5.8),
       useHardEval: true,
-      unsafePenalty: 200000 + step * 25000,
-      dual1Min: Math.max(200, 250 - step * 6),
-      three1Min: Math.max(80, 100 - step * 2),
-      rankedKeep: Math.min(8, 5 + Math.floor(step / 2)),
-      openFourAtk: 50000 + step * 4000,
-      halfFourAtk: 16000 + step * 1500,
-      dualThreeAtk: 22000 + step * 2000,
-      openThreeAtk: 6000 + step * 500,
-      openFourDef: 55000 + step * 4500,
-      halfFourDef: 18000 + step * 1800,
-      dualThreeDef: 24000 + step * 2200,
-      openThreeDef: 7000 + step * 600
+      unsafePenalty: Math.round(mix(330000, 920000)),
+      dual1Min: 250,
+      three1Min: Math.max(88, Math.round(mix(96, 88))),
+      rankedKeep: Math.min(12, Math.round(mix(7, 12))),
+      openFourAtk: Math.round(mix(71000, 220000)),
+      halfFourAtk: Math.round(mix(24500, 90000)),
+      dualThreeAtk: Math.round(mix(32500, 110000)),
+      openThreeAtk: Math.round(mix(9700, 32000)),
+      openFourDef: Math.round(mix(80000, 240000)),
+      halfFourDef: Math.round(mix(28000, 95000)),
+      dualThreeDef: Math.round(mix(36800, 115000)),
+      openThreeDef: Math.round(mix(11400, 35000))
     };
   }
 
@@ -624,6 +629,6 @@ class GameEngine {
   }
 }
 
-GameEngine.MAX_LEVEL = 10;
+GameEngine.MAX_LEVEL = 1000;
 
 module.exports = GameEngine;
